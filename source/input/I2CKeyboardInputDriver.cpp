@@ -13,6 +13,9 @@
 #include "util/ILog.h"
 #include <Arduino.h>
 #include <Wire.h>
+#ifdef ARDUINO_ARCH_ESP32
+#include <esp32-hal-i2c.h>
+#endif
 
 // for use with input policy processing
 static std::shared_ptr<input_policy::InputPipeline> matrixPipeline;
@@ -103,9 +106,16 @@ void TDeckKeyboardInputDriver::setJapaneseImeTarget(lv_obj_t *textarea)
 void TDeckKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data)
 {
     uint32_t keyValue = 0;
+#ifdef ARDUINO_ARCH_ESP32
+    uint8_t rawKey = 0;
+    size_t rxCount = 0;
+    if (i2cRead(0, address, &rawKey, 1, 50, &rxCount) == ESP_OK && rxCount == 1) {
+        keyValue = rawKey;
+#else
     uint8_t bytes = Wire.requestFrom(address, (uint8_t)1);
     if (Wire.available() > 0 && bytes > 0) {
         keyValue = Wire.read();
+#endif
         // ignore empty reads and keycode 224(E0, shift-0 on T-Deck) which causes internal issues
         if (keyValue != 0x00 && keyValue != 0xE0) {
             data->state = LV_INDEV_STATE_PRESSED;
@@ -177,9 +187,21 @@ static void pagerKeyboardReportI2cFailure(uint8_t address, uint8_t reg, uint8_t 
 
 static uint8_t pagerKeyboardReadRegister(uint8_t address, uint8_t reg)
 {
+#ifdef ARDUINO_ARCH_ESP32
+    uint8_t val = 0;
+    size_t rxCount = 0;
+    // Use esp32-hal-i2c directly so repeated-start transfers stay atomic across cores
+    // and aborted transfers can never leak Wire.lock on non-stop errors.
+    const esp_err_t err = i2cWriteReadNonStop(0, address, &reg, 1, &val, 1, 50, &rxCount);
+    if (err != ESP_OK || rxCount != 1) {
+        pagerKeyboardReportI2cFailure(address, reg, static_cast<uint8_t>(err == ESP_OK ? 0 : 4), rxCount);
+        return 0;
+    }
+    return val;
+#else
     Wire.beginTransmission(address);
     Wire.write(reg);
-    const uint8_t txStatus = Wire.endTransmission(false);
+    const uint8_t txStatus = Wire.endTransmission(true);
     if (txStatus != 0) {
         pagerKeyboardReportI2cFailure(address, reg, txStatus, 0);
         return 0;
@@ -190,16 +212,20 @@ static uint8_t pagerKeyboardReadRegister(uint8_t address, uint8_t reg)
         return 0;
     }
     return Wire.read();
+#endif
 }
 
 static void pagerKeyboardWriteRegister(uint8_t address, uint8_t reg, uint8_t value)
 {
+#ifdef ARDUINO_ARCH_ESP32
+    const uint8_t buf[2] = {reg, value};
+    (void)i2cWrite(0, address, buf, sizeof(buf), 50);
+#else
     Wire.beginTransmission(address);
     Wire.write(reg);
     Wire.write(value);
-    // Release the Wire lock if its buffers were removed during bus recovery.
-    if (Wire.endTransmission() == 4)
-        Wire.requestFrom(address, static_cast<uint8_t>(1));
+    Wire.endTransmission(true);
+#endif
 }
 
 static uint8_t pagerKeyboardModifiers = 0;
@@ -255,6 +281,7 @@ void TLoraPagerKeyboardInputDriver::init(void)
     while ((pagerKeyboardReadRegister(0x34, 0x03) & 0x0F) != 0)
         pagerKeyboardReadRegister(0x34, 0x04);
     pagerKeyboardWriteRegister(0x34, 0x02, 0x03);
+    pagerKeyboardWriteRegister(0x34, 0x01, 0x01); // CFG_KE_IEN: assert KB_INT on key events
 }
 
 void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data)
