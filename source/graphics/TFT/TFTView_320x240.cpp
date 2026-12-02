@@ -1191,6 +1191,11 @@ void TFTView_320x240::restoreGroupFocus(lv_group_t *group, lv_obj_t *obj)
 void TFTView_320x240::restoreActivePanelFocus(void)
 {
     pendingFocusRestoreOnMainLoad = false;
+    if (objects.msg_popup_panel && lv_screen_active() == objects.main_screen &&
+        !lv_obj_has_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN)) {
+        restoreGroupFocus(defaultPanelGroup, objects.msg_popup_button);
+        return;
+    }
     lv_obj_t *dialogPanel = activeSettingsPanel();
     if (dialogPanel && lv_obj_get_screen(dialogPanel) != lv_screen_active())
         dialogPanel = nullptr;
@@ -2033,6 +2038,7 @@ void TFTView_320x240::ui_events_init(void)
 
     // message popup
     lv_obj_add_event_cb(objects.msg_popup_button, this->ui_event_MsgPopupButton, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(objects.msg_popup_button, this->ui_event_MsgPopupButton, LV_EVENT_KEY, NULL);
     lv_obj_add_event_cb(objects.msg_popup_panel, this->ui_event_MsgPopupButton, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.msg_restore_button, this->ui_event_MsgRestoreButton, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.msg_restore_panel, this->ui_event_MsgRestoreButton, LV_EVENT_CLICKED, NULL);
@@ -2505,6 +2511,12 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
         }
 
         if (c == LV_KEY_ESC || c == LV_KEY_BACKSPACE) {
+            if (objects.msg_popup_panel && !lv_obj_has_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN)) {
+                THIS->hideMessagePopup();
+                THIS->restoreActivePanelFocus();
+                lv_event_stop_processing(e);
+                return;
+            }
             if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
                 lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
                 lv_event_stop_processing(e);
@@ -3221,11 +3233,27 @@ void TFTView_320x240::ui_event_ChatDelButton(lv_event_t *e)
  */
 void TFTView_320x240::ui_event_MsgPopupButton(lv_event_t *e)
 {
+    if (lv_event_get_code(e) == LV_EVENT_KEY) {
+        const uint32_t key = lv_event_get_key(e);
+        if (key == LV_KEY_ESC || key == LV_KEY_BACKSPACE) {
+            THIS->hideMessagePopup();
+            THIS->restoreActivePanelFocus();
+            lv_event_stop_processing(e);
+        }
+        return;
+    }
     lv_obj_t *target = lv_event_get_target_obj(e);
     if (target == objects.msg_popup_panel) {
         THIS->hideMessagePopup();
+        THIS->restoreActivePanelFocus();
     } else { // msg button was clicked
         uint32_t channelOrNode = (uintptr_t)objects.msg_popup_button->user_data;
+        if (THIS->activeSettings == eReboot) {
+            lv_obj_send_event(objects.cancel_reboot_button, LV_EVENT_CLICKED, NULL);
+        } else if (THIS->activeSettings != eNone) {
+            lv_obj_send_event(objects.obj2__cancel_button_w, LV_EVENT_CLICKED, NULL);
+        }
+        THIS->hideMessagePopup();
         if (channelOrNode < c_max_channels) {
             uint8_t ch = (uint8_t)channelOrNode;
             THIS->showMessages(ch);
@@ -9178,6 +9206,7 @@ void TFTView_320x240::updateExtNotificationModule(const meshtastic_ModuleConfig_
 {
     db.module_config.external_notification = cfg;
     db.module_config.has_external_notification = true;
+    db.uiConfig.alert_enabled = cfg.enabled && cfg.alert_message_buzzer;
     setBellText(db.uiConfig.banner_enabled, db.uiConfig.alert_enabled);
 }
 
@@ -9345,8 +9374,7 @@ void TFTView_320x240::newMessage(uint32_t from, uint32_t to, uint8_t ch, const c
         if (container != activeMsgContainer || activePanel != objects.messages_panel) {
             unreadMessages++;
             updateUnreadMessages();
-            if (activePanel != objects.messages_panel && db.uiConfig.banner_enabled &&
-                !db.channel[ch].settings.module_settings.is_muted) {
+            if (db.uiConfig.banner_enabled && !db.channel[ch].settings.module_settings.is_muted) {
                 showMessagePopup(from, to, ch, nodeDisplayName(from) ? nodeDisplayName(from) : "");
             }
             lv_obj_add_flag(container, LV_OBJ_FLAG_HIDDEN);
@@ -9593,20 +9621,39 @@ void TFTView_320x240::notifyMessagesRestored(void)
 void TFTView_320x240::showMessagePopup(uint32_t from, uint32_t to, uint8_t ch, const char *name)
 {
     if (name) {
-        static char buf[64];
-        sprintf(buf, _("New message from \n%s"), name);
-        buf[38] = '\0'; // cut too long userName
+        static char buf[96];
+        const int written = lv_snprintf(buf, sizeof(buf), _("New message from \n%s"), name);
+        size_t len = written > 0 ? std::min<size_t>(static_cast<size_t>(written), sizeof(buf) - 1) : 0;
+        if (len > 48) {
+            len = 48;
+            while (len > 0 && (static_cast<uint8_t>(buf[len]) & 0xC0) == 0x80)
+                --len;
+            buf[len] = '\0';
+        }
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_FONT)
+        lv_obj_set_style_text_font(objects.msg_popup_label, &device_ui_japanese_font, LV_PART_MAIN | LV_STATE_DEFAULT);
+#endif
         lv_label_set_text(objects.msg_popup_label, buf);
         if (to == UINT32_MAX)
             objects.msg_popup_button->user_data = (void *)(uint32_t)ch; // store the channel in the button's data
         else
             objects.msg_popup_button->user_data = (void *)from; // store the node in the button's data
         lv_obj_remove_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(objects.msg_popup_panel);
 
-        if (db.module_config.external_notification.alert_message)
-            lv_display_trigger_activity(NULL);
+#ifdef DISPLAY_POWER_BUTTON_ONLY
+        if (displaydriver)
+            displaydriver->forceWakeup();
+#else
+        if (displaydriver && displaydriver->isPowersaving())
+            displaydriver->forceWakeup();
+#endif
+        lv_display_trigger_activity(NULL);
 
-        lv_group_focus_obj(objects.msg_popup_button);
+        if (lv_screen_active() == objects.main_screen)
+            restoreGroupFocus(defaultPanelGroup, objects.msg_popup_button);
+        else
+            lv_group_focus_obj(objects.msg_popup_button);
     }
 }
 

@@ -293,6 +293,11 @@ bool pagerHandleBack(lv_indev_t *indev)
     lv_obj_t *focused = lv_group_get_focused(group);
     lv_obj_t *screen = lv_screen_active();
     if (screen == objects.main_screen) {
+        if (objects.msg_popup_panel && !lv_obj_has_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN)) {
+            uint32_t escKey = LV_KEY_ESC;
+            lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, &escKey);
+            return true;
+        }
         if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
             return true;
@@ -357,6 +362,10 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
         return false;
 
     if (lv_screen_active() == objects.blank_screen)
+        return true;
+
+    if (lv_screen_active() == objects.main_screen && objects.msg_popup_panel &&
+        !lv_obj_has_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN))
         return true;
 
     if (lv_screen_active() == objects.lock_screen && focused == objects.screen_lock_button_matrix) {

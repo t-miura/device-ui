@@ -6,12 +6,9 @@
 #include "UptimeClock.h"
 #endif
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 #include <memory>
-#include <string_view>
 #include <utility>
-#include <vector>
 
 #if defined(ARCH_PORTDUINO)
 #include "PortduinoFS.h"
@@ -23,80 +20,6 @@ fs::FS &persistentFS = LittleFS;
 
 const size_t DATA_PAYLOAD_LEN = meshtastic_Constants_DATA_PAYLOAD_LEN;
 constexpr const char *logDir = "/messages";
-
-namespace
-{
-constexpr uint32_t duplicateMessageWindowSeconds = 60 * 60;
-
-uint64_t messageFingerprint(const LogMessageEnv &message)
-{
-    uint64_t hash = 14695981039346656037ULL;
-    const auto addByte = [&hash](uint8_t byte) { hash = (hash ^ byte) * 1099511628211ULL; };
-    for (unsigned shift = 0; shift < 32; shift += 8)
-        addByte(static_cast<uint8_t>(message.from >> shift));
-    addByte(message.ch);
-    addByte(static_cast<uint8_t>(message._size));
-    addByte(static_cast<uint8_t>(message._size >> 8));
-    for (uint16_t i = 0; i < message._size; ++i)
-        addByte(message.bytes[i]);
-    return hash;
-}
-
-bool withinDuplicateWindow(uint32_t first, uint32_t second)
-{
-    const uint32_t delta = first > second ? first - second : second - first;
-    return delta <= duplicateMessageWindowSeconds;
-}
-
-bool isCurrentQzssChatMessage(const uint8_t *text, size_t size)
-{
-    const std::string_view message(reinterpret_cast<const char *>(text), size);
-    const bool legacyPrefix = message.starts_with("みちびきDCR") || message.starts_with("みちびきDCX");
-    const bool currentPrefix = message.starts_with("DCR ") || message.starts_with("DCX ");
-    return (legacyPrefix || currentPrefix) && message.find('\n') != std::string_view::npos;
-}
-
-bool isLegacyQzssChatMessage(const uint8_t *text, size_t size)
-{
-    static constexpr const char *prefixes[] = {"みちびき災危通報", "みちびきDCX", "（続き）/"};
-    for (const char *prefix : prefixes) {
-        const size_t prefixLength = std::strlen(prefix);
-        if (size >= prefixLength && std::memcmp(text, prefix, prefixLength) == 0)
-            return true;
-    }
-    return false;
-}
-
-bool isQzssChatMessageStart(const uint8_t *text, size_t size)
-{
-    static constexpr const char *prefixes[] = {"みちびき災危通報", "みちびきDCX", "DCR ", "DCX "};
-    for (const char *prefix : prefixes) {
-        const size_t prefixLength = std::strlen(prefix);
-        if (size >= prefixLength && std::memcmp(text, prefix, prefixLength) == 0)
-            return true;
-    }
-    return false;
-}
-
-bool isQzssChatMessageComplete(const uint8_t *text, size_t size)
-{
-    if (size < 9 || text[size - 9] != '0' || text[size - 8] != 'x' || text[size - 1] != '/')
-        return false;
-    for (size_t i = size - 7; i < size - 1; ++i) {
-        const uint8_t c = text[i];
-        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')))
-            return false;
-    }
-    return true;
-}
-
-struct PendingQzssChatMessage {
-    std::unique_ptr<LogMessageEnv> message;
-    uint32_t receivedAt;
-};
-
-std::vector<PendingQzssChatMessage> pendingQzssChatMessages;
-} // namespace
 
 /**
  * @brief mediate between GUI view and client interface
@@ -743,11 +666,6 @@ void ViewController::restoreTextMessages(void)
             ILOG_WARN("skipping stored message with invalid channel %d", (int)msg.ch);
             return;
         }
-        time_t now;
-        time(&now);
-        if (now > 0 && msg.time > 0 && msg.time <= UINT32_MAX &&
-            withinDuplicateWindow(static_cast<uint32_t>(now), static_cast<uint32_t>(msg.time)))
-            isRecentDuplicate(msg, static_cast<uint32_t>(msg.time));
         msgCounter++;
         msgTotalSize += msg.size();
         view->restoreMessage(msg);
@@ -760,25 +678,6 @@ void ViewController::restoreTextMessages(void)
         messageLog.start();
         view->notifyMessagesRestored();
     }
-}
-
-bool ViewController::isRecentDuplicate(const LogMessageEnv &message, uint32_t receivedAt)
-{
-    if (!receivedAt)
-        return false;
-
-    recentMessages.erase(
-        std::remove_if(recentMessages.begin(), recentMessages.end(),
-                       [receivedAt](const RecentMessage &item) { return !withinDuplicateWindow(item.receivedAt, receivedAt); }),
-        recentMessages.end());
-    const uint64_t fingerprint = messageFingerprint(message);
-    const auto duplicate = std::find_if(recentMessages.begin(), recentMessages.end(),
-                                        [fingerprint](const RecentMessage &item) { return item.fingerprint == fingerprint; });
-    if (duplicate != recentMessages.end())
-        return true;
-
-    recentMessages.push_back({fingerprint, receivedAt});
-    return false;
 }
 
 /**
@@ -1073,32 +972,6 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
     }
     view->updateLastHeard(p.from, receivedAt);
 
-    const auto flushPendingQzssMessages = [this](bool complete) {
-        if (pendingQzssChatMessages.empty())
-            return;
-
-        bool allDuplicate = true;
-        for (const auto &entry : pendingQzssChatMessages) {
-            if (!isRecentDuplicate(*entry.message, entry.receivedAt))
-                allDuplicate = false;
-        }
-
-        if (!complete || !allDuplicate) {
-            for (auto &entry : pendingQzssChatMessages) {
-                LogMessageEnv &message = *entry.message;
-                char text[messagePayloadSize + 1] = {};
-                std::memcpy(text, message.bytes, message._size);
-                view->newMessage(message.from, message.to, message.ch, text, entry.receivedAt);
-                if (!messageLog.append(std::move(entry.message)))
-                    ILOG_ERROR("Message log is shutting down; incoming QZSS message not persisted");
-            }
-        }
-        pendingQzssChatMessages.clear();
-    };
-
-    if (p.decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP)
-        flushPendingQzssMessages(false);
-
     switch (p.decoded.portnum) {
     case meshtastic_PortNum_ALERT_APP:
     case meshtastic_PortNum_DETECTION_SENSOR_APP:
@@ -1127,28 +1000,10 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
         }
         auto message = std::make_unique<LogMessageEnv>(p.from, p.to, p.channel, receivedAt, LogMessage::eDefault, false,
                                                        p.decoded.payload.size, p.decoded.payload.bytes);
-        const bool currentQzss = isCurrentQzssChatMessage(p.decoded.payload.bytes, p.decoded.payload.size);
-        if (currentQzss || !isLegacyQzssChatMessage(p.decoded.payload.bytes, p.decoded.payload.size)) {
-            flushPendingQzssMessages(false);
-            // Two different QZSS alerts can have an identical continuation.
-            if (!currentQzss && isRecentDuplicate(*message, receivedAt))
-                break;
-            std::memcpy(messageText, p.decoded.payload.bytes, messageLength);
-            view->newMessage(p.from, p.to, p.channel, messageText, receivedAt);
-            if (!messageLog.append(std::move(message)))
-                ILOG_ERROR("Message log is shutting down; incoming message not persisted");
-            break;
-        }
-
-        if (isQzssChatMessageStart(p.decoded.payload.bytes, p.decoded.payload.size) && !pendingQzssChatMessages.empty())
-            flushPendingQzssMessages(false);
-        if (!pendingQzssChatMessages.empty() &&
-            (pendingQzssChatMessages.front().message->from != p.from || pendingQzssChatMessages.front().message->ch != p.channel))
-            flushPendingQzssMessages(false);
-
-        pendingQzssChatMessages.push_back({std::move(message), receivedAt});
-        if (isQzssChatMessageComplete(p.decoded.payload.bytes, p.decoded.payload.size))
-            flushPendingQzssMessages(true);
+        std::memcpy(messageText, p.decoded.payload.bytes, messageLength);
+        view->newMessage(p.from, p.to, p.channel, messageText, receivedAt);
+        if (!messageLog.append(std::move(message)))
+            ILOG_ERROR("Message log is shutting down; incoming message not persisted");
         break;
     }
     case meshtastic_PortNum_POSITION_APP: {

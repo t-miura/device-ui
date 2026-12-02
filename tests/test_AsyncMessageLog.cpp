@@ -1,3 +1,4 @@
+#include "graphics/common/MeshtasticView.h"
 #include "graphics/common/ResponseHandler.h"
 #include "graphics/common/ViewController.h"
 #include "util/AsyncMessageLog.h"
@@ -87,7 +88,29 @@ struct SleepController : ViewController {
     {
         client = connection;
     }
+    using ViewController::configCompleted;
     using ViewController::messageLog;
+    using ViewController::messagesRestored;
+    using ViewController::packetReceived;
+    using ViewController::view;
+};
+
+struct RecordingView : MeshtasticView {
+    RecordingView() : MeshtasticView(nullptr, nullptr, nullptr) {}
+
+    struct Received {
+        uint32_t from;
+        uint32_t to;
+        uint8_t ch;
+        std::string text;
+        bool restore;
+    };
+    std::vector<Received> received;
+
+    void newMessage(uint32_t from, uint32_t to, uint8_t ch, const char *msg, uint32_t &, bool restore = false) override
+    {
+        received.push_back({from, to, ch, msg ? msg : "", restore});
+    }
 };
 } // namespace
 
@@ -414,4 +437,44 @@ TEST_CASE("response timeout callbacks identify the packet rather than its destin
                             });
     requests.task_handler();
     CHECK(expiredPacket == packetId);
+}
+
+TEST_CASE("repeated identical text messages are delivered to the view and persisted")
+{
+    SleepClient client;
+    Recorder recorder;
+    RecordingView recordingView;
+    SleepController controller(&client, recorder);
+    controller.view = &recordingView;
+    controller.configCompleted = true;
+    controller.messagesRestored = true;
+    REQUIRE(controller.messageLog.start());
+
+    const auto makeTextPacket = [](uint32_t id, uint32_t rxTime, const char *text) {
+        meshtastic_MeshPacket p = meshtastic_MeshPacket_init_zero;
+        p.from = 0xe48eb038;
+        p.to = 0x9c93cd4c;
+        p.channel = 0;
+        p.id = id;
+        p.has_rx_time = true;
+        p.rx_time = rxTime;
+        p.which_payload_variant = meshtastic_MeshPacket_decoded_tag;
+        p.decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+        const size_t len = std::strlen(text);
+        p.decoded.payload.size = static_cast<pb_size_t>(len);
+        std::memcpy(p.decoded.payload.bytes, text, len);
+        return p;
+    };
+
+    REQUIRE(controller.packetReceived(makeTextPacket(1001, 1796231600, "pong")));
+    REQUIRE(controller.packetReceived(makeTextPacket(1002, 1796231605, "pong")));
+    REQUIRE(recorder.waitFor(2));
+    REQUIRE(controller.prepareShutdown(1000));
+
+    REQUIRE(recordingView.received.size() == 2);
+    CHECK(recordingView.received[0].text == "pong");
+    CHECK(recordingView.received[1].text == "pong");
+    CHECK_FALSE(recordingView.received[0].restore);
+    CHECK_FALSE(recordingView.received[1].restore);
+    CHECK(recorder.entries.size() == 2);
 }
