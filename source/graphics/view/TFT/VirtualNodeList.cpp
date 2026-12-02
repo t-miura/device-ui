@@ -1,4 +1,7 @@
 #include "graphics/view/TFT/VirtualNodeList.h"
+#if defined(HAS_QZSS_DCR)
+#include "gps/QzssDcr.h"
+#endif
 
 #include "core/lv_group_private.h"
 #include "fonts.h"
@@ -61,6 +64,19 @@ void formatLastHeard(uint32_t lastHeard, uint32_t currentTime, char *buffer, siz
     NodeListRowPresentation::formatLastHeardLabel(lastHeard, currentTime, _("now"), buffer, bufferSize);
 }
 
+void formatQzssAge(uint32_t ageSeconds, char *buffer, size_t bufferSize)
+{
+    if (ageSeconds < 60) {
+        std::snprintf(buffer, bufferSize, "%us", static_cast<unsigned>(ageSeconds));
+    } else if (ageSeconds < 3600) {
+        std::snprintf(buffer, bufferSize, "%um", static_cast<unsigned>(ageSeconds / 60));
+    } else if (ageSeconds < 86400) {
+        std::snprintf(buffer, bufferSize, "%uh", static_cast<unsigned>(ageSeconds / 3600));
+    } else {
+        std::snprintf(buffer, bufferSize, "%ud", static_cast<unsigned>(ageSeconds / 86400));
+    }
+}
+
 void formatShortName(const NodeRecord &record, const NodeListRenderContext &context, char *buffer, size_t bufferSize)
 {
     // Remote rows carry a distance line only when both positions are known.
@@ -86,6 +102,11 @@ void clearRowBinding(ReusableRow &row)
 {
     row.boundId = 0;
     row.pressedId = 0;
+    row.deleteArmed = false;
+    row.suppressArmClick = false;
+    if (row.lblDelete) {
+        setHidden(row.lblDelete, true);
+    }
     row.detailKeysValid = false;
     if (row.panel) {
         lv_obj_set_user_data(row.panel, nullptr);
@@ -146,7 +167,18 @@ void moveGroupButtonToTail(lv_group_t *group, lv_obj_t *button)
 void setRoleImage(const NodeRecord &record, lv_obj_t *img)
 {
     const void *source = &img_node_client_image;
-    if (record.unmessagable) {
+    bool visualUnmessagable = record.unmessagable;
+    bool qzssNode = false;
+#if defined(HAS_QZSS_DCR)
+    const uint32_t nodeNum = static_cast<uint32_t>(record.id);
+    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
+        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+        source = &img_home_location_button_image;
+        visualUnmessagable = false;
+        qzssNode = true;
+    } else
+#endif
+        if (record.unmessagable) {
         source = &img_unmessagable_image;
     } else {
         switch (record.user.role) {
@@ -175,7 +207,12 @@ void setRoleImage(const NodeRecord &record, lv_obj_t *img)
             break;
         }
     }
-    NodeListRowPresentation::applyNodeImage(img, record.id, source, record.unmessagable, true);
+    NodeListRowPresentation::applyNodeImage(img, record.id, source, visualUnmessagable, true);
+    lv_image_set_scale(img, qzssNode ? (LV_SCALE_NONE * 2) / 3 : LV_SCALE_NONE);
+    if (qzssNode) {
+        lv_obj_set_style_image_recolor(img, lv_color_hex(0x000000), LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_image_recolor_opa(img, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+    }
 }
 } // namespace
 
@@ -247,7 +284,6 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_pos(row.img, -5, 3);
         lv_obj_set_size(row.img, 32, 32);
         lv_image_set_src(row.img, &img_node_client_image);
-        lv_image_set_pivot(row.img, 0, 0);
         lv_obj_clear_flag(row.img, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_align(row.img, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
         lv_obj_set_style_radius(row.img, 6, LV_PART_MAIN);
@@ -273,7 +309,7 @@ void VirtualNodeList::createRowPool()
 
         row.lblLong = lv_label_create(row.panel);
         lv_obj_set_pos(row.lblLong, -5, 35);
-        lv_obj_set_size(row.lblLong, lv_pct(80), LV_SIZE_CONTENT);
+        lv_obj_set_size(row.lblLong, lv_pct(88), LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblLong, LV_LABEL_LONG_SCROLL);
         lv_obj_set_style_align(row.lblLong, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
 
@@ -311,8 +347,8 @@ void VirtualNodeList::createRowPool()
 
         row.lblPos1 = lv_label_create(row.panel);
         lv_obj_set_pos(row.lblPos1, -5, 49);
-        lv_obj_set_size(row.lblPos1, 120, LV_SIZE_CONTENT);
-        lv_label_set_long_mode(row.lblPos1, LV_LABEL_LONG_CLIP);
+        lv_obj_set_size(row.lblPos1, LV_PCT(70), LV_SIZE_CONTENT);
+        lv_label_set_long_mode(row.lblPos1, LV_LABEL_LONG_SCROLL_CIRCULAR);
         lv_obj_remove_flag(row.lblPos1, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_align(row.lblPos1, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
         lv_obj_set_style_text_color(row.lblPos1, lv_color_hex(0x05f6cb), LV_PART_MAIN);
@@ -344,6 +380,20 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_style_align(row.lblTm2, LV_ALIGN_TOP_RIGHT, LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblTm2, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
         lv_obj_add_flag(row.lblTm2, LV_OBJ_FLAG_HIDDEN);
+
+        row.lblDelete = lv_label_create(row.panel);
+        lv_obj_set_size(row.lblDelete, 40, 23);
+        lv_obj_set_align(row.lblDelete, LV_ALIGN_TOP_RIGHT);
+        lv_obj_set_pos(row.lblDelete, 0, 1);
+        lv_label_set_text(row.lblDelete, _("DEL"));
+        lv_obj_remove_flag(row.lblDelete, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(row.lblDelete, lv_color_hex(0x9b1c1c), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(row.lblDelete, 255, LV_PART_MAIN);
+        lv_obj_set_style_text_color(row.lblDelete, lv_color_white(), LV_PART_MAIN);
+        lv_obj_set_style_text_align(row.lblDelete, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_obj_set_style_radius(row.lblDelete, 4, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(row.lblDelete, 2, LV_PART_MAIN);
+        lv_obj_add_flag(row.lblDelete, LV_OBJ_FLAG_HIDDEN);
 
         lv_label_set_text_static(row.lblShort, row.shortText);
         lv_label_set_text_static(row.lblLong, row.longText);
@@ -827,6 +877,11 @@ void VirtualNodeList::handleGroupEdge(bool forward)
 
 void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool isExpanded)
 {
+    if (row.boundId != record.id) {
+        row.deleteArmed = false;
+        row.suppressArmClick = false;
+        setHidden(row.lblDelete, true);
+    }
     row.boundId = record.id;
     lv_obj_set_user_data(row.panel, reinterpret_cast<void *>(static_cast<uintptr_t>(record.id)));
     lv_obj_set_user_data(row.btn, reinterpret_cast<void *>(static_cast<uintptr_t>(record.id)));
@@ -881,15 +936,44 @@ void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool i
     formatLastHeard(effectiveLastHeard, currentTime, row.lastHeardText, sizeof(row.lastHeardText));
     lv_label_set_text_static(row.lblLh, row.lastHeardText);
 
-    if (record.id == renderContext.ownNode && record.hasDeviceMetrics) {
-        std::snprintf(row.signalText, sizeof(row.signalText), _("Util %0.1f%%  Air %0.1f%%"),
-                      record.deviceMetrics.channel_utilization, record.deviceMetrics.air_util_tx);
-    } else if (record.signalDisplay == NodeSignalDisplayKind::Hops && record.hopsAway >= 0) {
-        std::snprintf(row.signalText, sizeof(row.signalText), _("hops: %d"), static_cast<int>(record.hopsAway));
-    } else if (record.signalDisplay == NodeSignalDisplayKind::Rssi && (record.rssi != 0 || record.snr != 0.0f)) {
-        std::snprintf(row.signalText, sizeof(row.signalText), "rssi: %d snr: %.1f", static_cast<int>(record.rssi), record.snr);
-    } else {
-        row.signalText[0] = '\0';
+    bool hasQzssSignal = false;
+#if defined(HAS_QZSS_DCR)
+    const uint32_t nodeNum = static_cast<uint32_t>(record.id);
+    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
+        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+        QzssDcr::SatelliteReceptionStatus status{};
+        if (QzssDcr::getSatelliteReceptionStatus(static_cast<uint8_t>(nodeNum - QzssDcr::MICHIBIKI_NODE_NUM_BASE), status)) {
+            char ageText[8] = {};
+            if (status.hasL1S) {
+                formatQzssAge(status.lastL1SAgeSeconds, ageText, sizeof(ageText));
+                if (status.cno) {
+                    std::snprintf(row.signalText, sizeof(row.signalText), "C/N0 %u MT%u %s", static_cast<unsigned>(status.cno),
+                                  static_cast<unsigned>(status.messageType), ageText);
+                } else {
+                    std::snprintf(row.signalText, sizeof(row.signalText), "MT%u %s", static_cast<unsigned>(status.messageType),
+                                  ageText);
+                }
+            } else if (status.cno) {
+                std::snprintf(row.signalText, sizeof(row.signalText), "C/N0 %u L1S —", static_cast<unsigned>(status.cno));
+            } else {
+                std::snprintf(row.signalText, sizeof(row.signalText), "L1S —");
+            }
+            hasQzssSignal = true;
+        }
+    }
+#endif
+    if (!hasQzssSignal) {
+        if (record.id == renderContext.ownNode && record.hasDeviceMetrics) {
+            std::snprintf(row.signalText, sizeof(row.signalText), _("Util %0.1f%%  Air %0.1f%%"),
+                          record.deviceMetrics.channel_utilization, record.deviceMetrics.air_util_tx);
+        } else if (record.signalDisplay == NodeSignalDisplayKind::Hops && record.hopsAway >= 0) {
+            std::snprintf(row.signalText, sizeof(row.signalText), _("hops: %d"), static_cast<int>(record.hopsAway));
+        } else if (record.signalDisplay == NodeSignalDisplayKind::Rssi && (record.rssi != 0 || record.snr != 0.0f)) {
+            std::snprintf(row.signalText, sizeof(row.signalText), "rssi: %d snr: %.1f", static_cast<int>(record.rssi),
+                          record.snr);
+        } else {
+            row.signalText[0] = '\0';
+        }
     }
     lv_label_set_text_static(row.lblSig, "");
     lv_label_set_text_static(row.lblSig, row.signalText);
@@ -922,7 +1006,7 @@ void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool i
         lv_obj_remove_flag(row.lblPos1, LV_OBJ_FLAG_CLICKABLE);
     }
     setHidden(row.lblPos1, !isExpanded || !showPosition);
-    setHidden(row.lblPos2, !isExpanded || !showPosition);
+    setHidden(row.lblPos2, !isExpanded || !showPosition || !row.position2Text[0]);
 
     const bool showTelemetry1 = record.hasEnvironmentMetrics;
     const auto &env = record.environmentMetrics;
@@ -1253,6 +1337,28 @@ bool VirtualNodeList::refreshNode(NodeId id, uint32_t now, const NodeListRenderC
     return false;
 }
 
+void VirtualNodeList::refreshQzssRows()
+{
+#if defined(HAS_QZSS_DCR)
+    if (!currentStore)
+        return;
+
+    for (auto &row : rowPool) {
+        if (!row.boundId || !row.panel || lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN))
+            continue;
+
+        const uint32_t nodeNum = static_cast<uint32_t>(row.boundId);
+        if (nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE ||
+            nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES)
+            continue;
+
+        const auto *record = currentStore->find(row.boundId);
+        if (record)
+            bindRow(row, *record, rowShowsExpandedDetails(row.boundId));
+    }
+#endif
+}
+
 void VirtualNodeList::scrollEventCallback(lv_event_t *e)
 {
     auto *self = static_cast<VirtualNodeList *>(lv_event_get_user_data(e));
@@ -1282,21 +1388,43 @@ void VirtualNodeList::rowClickCallback(lv_event_t *e)
 
     const lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED) {
+        if (row->deleteArmed) {
+            row->suppressArmClick = false;
+        }
         row->pressedId = row->boundId;
     } else if (code == LV_EVENT_PRESS_LOST || code == LV_EVENT_CANCEL) {
         row->pressedId = 0;
     } else if (code == LV_EVENT_CLICKED) {
         const NodeId id = row->pressedId ? row->pressedId : row->boundId;
         row->pressedId = 0;
+        if (row->deleteArmed) {
+            if (row->suppressArmClick) {
+                row->suppressArmClick = false;
+                return;
+            }
+            row->deleteArmed = false;
+            setHidden(row->lblDelete, true);
+            if (id != 0 && id == row->boundId) {
+                self->actionSink.nodeDeleteRequested(id);
+            }
+            return;
+        }
         if (id != 0 && !self->expansionAnimating()) {
             self->actionSink.nodeClicked(id);
         }
     } else if (code == LV_EVENT_LONG_PRESSED) {
         const NodeId id = row->pressedId ? row->pressedId : row->boundId;
         row->pressedId = 0;
-        if (id != 0) {
-            self->actionSink.nodeLongPressed(id);
+        if (id != 0 && id != self->renderContext.ownNode) {
+            row->deleteArmed = true;
+            row->suppressArmClick = true;
+            setHidden(row->lblDelete, false);
         }
+    } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_LEAVE) {
+        row->deleteArmed = false;
+        row->suppressArmClick = false;
+        setHidden(row->lblDelete, true);
+        row->pressedId = 0;
     } else if (code == LV_EVENT_FOCUSED) {
         const NodeId id = row->boundId;
         if (id != 0) {
@@ -1332,7 +1460,7 @@ bool VirtualNodeList::longLabelsScrollForTesting(NodeId id) const
     for (const auto &row : rowPool) {
         if (row.boundId == id) {
             return lv_label_get_long_mode(row.lblLong) == LV_LABEL_LONG_SCROLL &&
-                   lv_label_get_long_mode(row.lblPos1) == LV_LABEL_LONG_CLIP &&
+                   lv_label_get_long_mode(row.lblPos1) == LV_LABEL_LONG_SCROLL_CIRCULAR &&
                    lv_label_get_long_mode(row.lblPos2) == LV_LABEL_LONG_SCROLL;
         }
     }

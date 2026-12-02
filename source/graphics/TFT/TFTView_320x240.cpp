@@ -1,6 +1,12 @@
 #if HAS_TFT && defined(VIEW_320x240) || defined(VIEW_240x320)
 
 #include "graphics/view/TFT/TFTView_320x240.h"
+#if __has_include("configuration.h")
+#include "configuration.h"
+#endif
+#if defined(HAS_QZSS_DCR)
+#include "gps/QzssDcr.h"
+#endif
 #include "Arduino.h"
 #include "graphics/common/BatteryLevel.h"
 #include "graphics/common/LoRaPresets.h"
@@ -33,6 +39,16 @@
 #include "storage/MapStorage.h"
 #include "styles.h"
 #include "ui.h"
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_FONT)
+#include "device_ui_japanese_font.h"
+#endif
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+#include "device_ui_japanese_dictionary.h"
+#include "input/I2CKeyboardInputDriver.h"
+#endif
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+extern void pagerSetActiveMenuButton(lv_obj_t *button);
+#endif
 #include "util/About.h"
 #include "util/FileLoader.h"
 #include "util/ILog.h"
@@ -43,6 +59,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iomanip>
@@ -51,6 +68,114 @@
 #include <random>
 #include <sstream>
 #include <time.h>
+
+#if defined(USE_I2S_BUZZER)
+static constexpr uint8_t defaultAlertVolume = 20;
+static uint8_t alertVolume = defaultAlertVolume;
+static lv_obj_t *alertVolumeSlider = nullptr;
+static lv_obj_t *alertVolumeLabel = nullptr;
+
+static void updateAlertVolumeLabel(lv_obj_t *label, int volume)
+{
+    char text[32];
+    lv_snprintf(text, sizeof(text), _("Volume: %d%%"), volume);
+    lv_label_set_text(label, text);
+}
+
+static void sendAlertRingtone(ViewController *controller, uint8_t tone, uint32_t nodeId)
+{
+    const char *rtttl = ringtone[tone].rtttl;
+    const char *colon = std::strchr(rtttl, ':');
+    if (!colon) {
+        controller->sendConfig(rtttl, nodeId);
+        return;
+    }
+
+    char ringtoneWithVolume[231];
+    const int length = std::snprintf(ringtoneWithVolume, sizeof(ringtoneWithVolume), "%.*s~v=%u%s",
+                                     static_cast<int>(colon - rtttl), rtttl, static_cast<unsigned>(alertVolume), colon);
+    controller->sendConfig(length >= 0 && static_cast<size_t>(length) < sizeof(ringtoneWithVolume) ? ringtoneWithVolume : rtttl,
+                           nodeId);
+}
+#endif
+
+#if defined(HAS_QZSS_DCR)
+static lv_obj_t *muiM10QzssLabel = nullptr;
+
+static void muiRefreshQzssStatus()
+{
+    if (!muiM10QzssLabel)
+        return;
+
+#if defined(MESHTASTIC_DEVICE_UI_HIDE_QZSS_DCR_LABEL)
+    constexpr char dcrLabel[] = "";
+#else
+    constexpr char dcrLabel[] = "DCR:";
+#endif
+    char status[96];
+    std::snprintf(status, sizeof(status), "#808080 M10:NONE QZSS:-- %s--#", dcrLabel);
+    if (QzssDcr::isUbloxM10Detected()) {
+        const bool enabled = QzssDcr::isEnabled();
+        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
+        uint8_t satelliteCount = 0;
+        const bool hasReport = enabled && QzssDcr::getSatelliteStatus(satellites, satelliteCount);
+
+        const char *qzssColor = "808080";
+        const char *dcrColor = "808080";
+        char qzssStatus[16] = "QZSS:--";
+        char dcrStatus[32];
+        std::snprintf(dcrStatus, sizeof(dcrStatus), "%s--", dcrLabel);
+        if (enabled) {
+            if (!hasReport) {
+                qzssColor = "FFAB00";
+                std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:WAIT");
+            } else if (satelliteCount == 0) {
+                qzssColor = "FFAB00";
+                std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:0");
+            } else {
+                qzssColor = "00C853";
+                std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:%u", static_cast<unsigned>(satelliteCount));
+            }
+
+            uint8_t capturedSvId = 0;
+            uint8_t ageSeconds = 0;
+            if (QzssDcr::getCapturedSatellite(capturedSvId, &ageSeconds)) {
+                dcrColor = "00C853";
+                std::snprintf(dcrStatus, sizeof(dcrStatus), "%sRX Q%u %us", dcrLabel, static_cast<unsigned>(capturedSvId),
+                              static_cast<unsigned>(ageSeconds));
+            } else {
+                dcrColor = "FFAB00";
+                std::snprintf(dcrStatus, sizeof(dcrStatus), "%sWAIT", dcrLabel);
+            }
+        } else {
+            std::snprintf(dcrStatus, sizeof(dcrStatus), "%sOFF", dcrLabel);
+        }
+
+        std::snprintf(status, sizeof(status), "#00C853 M10:OK# #%s %s# #%s %s#", qzssColor, qzssStatus, dcrColor, dcrStatus);
+    }
+    if (std::strcmp(lv_label_get_text(muiM10QzssLabel), status) != 0)
+        lv_label_set_text(muiM10QzssLabel, status);
+
+    lv_obj_t *gpsLabel = objects.home_location_label;
+    const int32_t width = lv_obj_get_width(lv_obj_get_parent(gpsLabel)) - lv_obj_get_x(gpsLabel);
+    if (width > 0 && lv_obj_get_style_width(muiM10QzssLabel, LV_PART_MAIN) != width)
+        lv_obj_set_width(muiM10QzssLabel, width);
+
+    const lv_font_t *gpsFont = lv_obj_get_style_text_font(gpsLabel, LV_PART_MAIN);
+    const lv_coord_t gpsLineSpacing = lv_font_get_line_height(gpsFont) + lv_obj_get_style_text_line_space(gpsLabel, LV_PART_MAIN);
+    lv_area_t gpsTextArea;
+    lv_area_t statusArea;
+    lv_obj_get_content_coords(gpsLabel, &gpsTextArea);
+    lv_obj_get_coords(muiM10QzssLabel, &statusArea);
+    if (statusArea.x1 != gpsTextArea.x1 || statusArea.y1 != gpsTextArea.y1 + gpsLineSpacing)
+        lv_obj_align_to(muiM10QzssLabel, gpsLabel, LV_ALIGN_TOP_LEFT, 0, gpsLineSpacing);
+}
+
+static void muiQzssStatusTimer(lv_timer_t *)
+{
+    muiRefreshQzssStatus();
+}
+#endif
 
 #if defined(_WIN32)
 static const char *strcasestr(const char *haystack, const char *needle)
@@ -142,6 +267,62 @@ constexpr lv_color_t colorLightGray = LV_COLOR_HEX(0xAAFBFF);
 constexpr lv_color_t colorMidGray = LV_COLOR_HEX(0x808080);
 constexpr lv_color_t colorDarkGray = LV_COLOR_HEX(0x303030);
 constexpr lv_color_t colorMesh = LV_COLOR_HEX(0x67ea94);
+
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+namespace
+{
+JapaneseIme japaneseIme(japaneseDictionary);
+bool japaneseInputEnabled = false;
+lv_obj_t *japaneseInputStatus = nullptr;
+
+void showJapaneseInput(const char *error = nullptr)
+{
+    if (!japaneseInputEnabled && !error) {
+        lv_obj_set_hidden(japaneseInputStatus, true);
+        return;
+    }
+
+    std::string status;
+    if (error) {
+        status = error;
+    } else {
+        status = "日本語";
+        if (japaneseIme.composing()) {
+            status += "  ";
+            if (japaneseIme.candidateCount()) {
+                status += std::to_string(japaneseIme.candidateNumber()) + "/" + std::to_string(japaneseIme.candidateCount());
+                status += "  ";
+            }
+            status += japaneseIme.text();
+        }
+    }
+    lv_label_set_text(japaneseInputStatus, status.c_str());
+    lv_obj_move_foreground(japaneseInputStatus);
+    lv_obj_set_hidden(japaneseInputStatus, false);
+}
+
+void showChatLengthError()
+{
+    showJapaneseInput(japaneseInputEnabled ? "メッセージが長すぎます" : "Message too long");
+}
+
+bool commitJapaneseInput(lv_obj_t *textarea, size_t byteLimit)
+{
+    const auto text = japaneseIme.text(true);
+    const char *draft = lv_textarea_get_text(textarea);
+    const auto charLimit = lv_textarea_get_max_length(textarea);
+    if (std::strlen(draft) + text.size() > byteLimit ||
+        (charLimit && lv_text_get_encoded_length(draft) + lv_text_get_encoded_length(text.c_str()) > charLimit)) {
+        showChatLengthError();
+        return false;
+    }
+    lv_textarea_add_text(textarea, text.c_str());
+    japaneseIme.clear();
+    showJapaneseInput();
+    return true;
+}
+} // namespace
+#endif
 
 enum ScrollDirection {
     scrollDownLeft = 1,
@@ -410,6 +591,9 @@ void TFTView_320x240::init(IClientBase *client)
     MeshtasticView::init(client);
 
     ui_init_boot();
+    const uint32_t screenWidth = lv_display_get_horizontal_resolution(displaydriver->getDisplay());
+    const uint32_t screenHeight = lv_display_get_vertical_resolution(displaydriver->getDisplay());
+    lv_obj_set_size(objects.boot_screen, screenWidth, screenHeight);
     FileLoader::init(&fileSystem);
     if (!FileLoader::loadBootImage(objects.boot_logo))
         lv_image_set_src(objects.boot_logo, &img_meshtastic_boot_logo_image);
@@ -693,6 +877,59 @@ void TFTView_320x240::updateBootMessage(const char *msg)
         lv_label_set_text(objects.firmware_label, msg);
 }
 
+static constexpr struct PagerTimezoneOption {
+    const char *label;
+    const char *value;
+} pagerTimezoneOptions[] = {
+    {"UTC", "UTC0"},
+    {"Japan (UTC+9)", "JST-9"},
+    {"US/Hawaii", "HST10"},
+    {"US/Alaska", "AKST9AKDT,M3.2.0,M11.1.0"},
+    {"US/Pacific", "PST8PDT,M3.2.0,M11.1.0"},
+    {"US/Arizona", "MST7"},
+    {"US/Mountain", "MST7MDT,M3.2.0,M11.1.0"},
+    {"US/Central", "CST6CDT,M3.2.0,M11.1.0"},
+    {"US/Eastern", "EST5EDT,M3.2.0,M11.1.0"},
+    {"BR/Brasilia", "BRT3"},
+    {"EU/Western", "GMT0BST,M3.5.0/1,M10.5.0"},
+    {"EU/Central", "CET-1CEST,M3.5.0,M10.5.0/3"},
+    {"EU/Eastern", "EET-2EEST,M3.5.0/3,M10.5.0/4"},
+    {"Asia/Kolkata", "IST-5:30"},
+    {"Asia/Hong_Kong", "HKT-8"},
+    {"AU/AWST", "AWST-8"},
+    {"AU/ACST", "ACST-9:30ACDT,M10.1.0,M4.1.0/3"},
+    {"AU/AEST", "AEST-10AEDT,M10.1.0,M4.1.0/3"},
+    {"Pacific/NZ", "NZST-12NZDT,M9.5.0,M4.1.0/3"},
+};
+
+static constexpr const char *pagerTimezoneLabels =
+    "UTC\nJapan (UTC+9)\nUS/Hawaii\nUS/Alaska\nUS/Pacific\nUS/Arizona\nUS/Mountain\nUS/Central\nUS/Eastern\n"
+    "BR/Brasilia\nEU/Western\nEU/Central\nEU/Eastern\nAsia/Kolkata\nAsia/Hong_Kong\nAU/AWST\nAU/ACST\nAU/AEST\nPacific/NZ";
+
+static uint32_t pagerTimezoneIndex(const char *value)
+{
+    for (uint32_t i = 0; i < sizeof(pagerTimezoneOptions) / sizeof(pagerTimezoneOptions[0]); ++i) {
+        if (value && strcmp(value, pagerTimezoneOptions[i].value) == 0)
+            return i;
+    }
+    return 0;
+}
+
+static void pagerUpdateTimezoneLabel(const char *value)
+{
+    const char *label = value && *value ? value : pagerTimezoneOptions[0].label;
+    for (const auto &option : pagerTimezoneOptions) {
+        if (value && strcmp(value, option.value) == 0) {
+            label = option.label;
+            break;
+        }
+    }
+
+    char text[64];
+    lv_snprintf(text, sizeof(text), _("Timezone: %s"), label);
+    lv_label_set_text(objects.basic_settings_timezone_label, text);
+}
+
 /**
  * @brief Initialize all screens and apply customizations
  *
@@ -701,8 +938,29 @@ void TFTView_320x240::init_screens(void)
 {
     ILOG_DEBUG("init screens...");
     state = MeshtasticView::eInitScreens;
+    // The boot screen may have blanked and left the wake-up group as LVGL's default.
+    lv_group_set_default(defaultPanelGroup);
     ui_init();
     apply_hotfix();
+    lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_size(objects.settings_timezone, 220, 180);
+    lv_obj_set_pos(objects.settings_timezone, LV_PCT(3), LV_PCT(10));
+    lv_label_set_text(lv_obj_get_child(objects.settings_timezone, 0), _("Timezone"));
+    lv_obj_add_flag(lv_obj_get_child(objects.settings_timezone, 2), LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(objects.settings_tzcity, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_pos(objects.settings_tzzone, 5, 30);
+    lv_obj_set_width(objects.settings_tzzone, 200);
+    lv_dropdown_set_options_static(objects.settings_tzzone, pagerTimezoneLabels);
+    lv_obj_set_style_max_height(lv_dropdown_get_list(objects.settings_tzzone), 64, LV_PART_MAIN);
+    pagerUpdateTimezoneLabel(db.config.has_device ? db.config.device.tzdef : "");
+    const uint32_t screenWidth = lv_display_get_horizontal_resolution(displaydriver->getDisplay());
+    const uint32_t screenHeight = lv_display_get_vertical_resolution(displaydriver->getDisplay());
+    lv_obj_t *displayScreens[] = {objects.main_screen, objects.boot_screen, objects.blank_screen, objects.lock_screen,
+                                  objects.calibration_screen};
+    for (lv_obj_t *screen : displayScreens) {
+        if (screen)
+            lv_obj_set_size(screen, screenWidth, screenHeight);
+    }
 
     activeMsgContainer = objects.messages_container;
     // setup the two channel label panels with arrays that allow indexing
@@ -788,8 +1046,16 @@ void TFTView_320x240::init_screens(void)
     updateFreeMem();
 
     screensInitialised = true;
+#ifdef DISPLAY_POWER_BUTTON_ONLY
+    displaydriver->forceWakeup();
+#endif
     state = MeshtasticView::eInitDone;
     ILOG_DEBUG("TFTView_320x240 init done.");
+#if defined(HAS_QZSS_DCR)
+    lv_obj_update_layout(objects.home_location_label);
+    muiRefreshQzssStatus();
+    lv_timer_create(muiQzssStatusTimer, 1000, nullptr);
+#endif
 }
 
 /**
@@ -853,6 +1119,8 @@ lv_obj_t *TFTView_320x240::activeSettingsPanel(void) const
         return objects.settings_wifi_panel;
     case eLanguage:
         return objects.settings_language_panel;
+    case eTimezone:
+        return objects.settings_timezone;
     case eScreenTimeout:
         return objects.settings_screen_timeout_panel;
     case eScreenLock:
@@ -991,6 +1259,7 @@ void TFTView_320x240::showActivePanel(lv_obj_t *b, lv_obj_t *p, lv_obj_t *tp)
             virtualNodeListInputVisibilityKnown = false;
         }
         if (activePanel == objects.messages_panel) {
+            lv_group_set_wrap(defaultPanelGroup, defaultPanelGroupWrapBeforeChat);
             lv_obj_remove_state(objects.message_input_area, LV_STATE_FOCUSED);
             resetKeyboardSlide();
             uint32_t channelOrNode = (uintptr_t)activeMsgContainer->user_data;
@@ -1013,8 +1282,11 @@ void TFTView_320x240::showActivePanel(lv_obj_t *b, lv_obj_t *p, lv_obj_t *tp)
     }
 
     lv_obj_remove_flag(p, LV_OBJ_FLAG_HIDDEN);
-    if (p == objects.messages_panel)
+    if (p == objects.messages_panel) {
+        defaultPanelGroupWrapBeforeChat = lv_group_get_wrap(defaultPanelGroup);
+        lv_group_set_wrap(defaultPanelGroup, false);
         renderChat(activeMsgContainer);
+    }
     if (p == objects.nodes_panel) {
         ensureVirtualNodeList();
     } else if (p == objects.map_panel && !displaydriver->hasTouch()) {
@@ -1031,6 +1303,9 @@ void TFTView_320x240::showActivePanel(lv_obj_t *b, lv_obj_t *p, lv_obj_t *tp)
     }
 
     activeButton = b;
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+    pagerSetActiveMenuButton(b);
+#endif
     activePanel = p;
     lastMainButton = b; // Track which main button was selected for ESC return
     input_policy::InputContextState::instance().setActivePanelId((uint32_t)(uintptr_t)activePanel);
@@ -1111,8 +1386,21 @@ void TFTView_320x240::enterProgrammingMode(void)
         // the label may be hidden by a full-screen custom boot logo
         lv_obj_remove_flag(objects.firmware_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(objects.bluetooth_button, LV_OBJ_FLAG_HIDDEN);
-        lv_group_add_obj(lv_group_get_default(), objects.bluetooth_button);
-        lv_group_focus_obj(objects.bluetooth_button);
+        if (lv_group_t *group = lv_group_get_default()) {
+            lv_group_add_obj(group, objects.bluetooth_button);
+            lv_group_focus_obj(objects.bluetooth_button);
+        }
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+        const lv_style_selector_t pagerBluetoothSelectors[] = {
+            (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DEFAULT,
+            (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+            (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+            (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_PRESSED};
+        for (lv_style_selector_t selector : pagerBluetoothSelectors) {
+            lv_obj_set_style_outline_width(objects.bluetooth_button, 0, selector);
+            lv_obj_set_style_border_width(objects.bluetooth_button, 0, selector);
+        }
+#endif
         lv_obj_add_event_cb(objects.bluetooth_button, ui_event_BluetoothButton, LV_EVENT_LONG_PRESSED, NULL);
         ILOG_INFO("### MUI programming mode entered (nodeId=!%08x) ###", ownNode);
     }
@@ -1122,8 +1410,168 @@ void TFTView_320x240::enterProgrammingMode(void)
  * @brief fix quirks in the generated ui
  *
  */
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+static void pagerNodeFocusEvent(lv_event_t *e)
+{
+    lv_obj_t *row = lv_obj_get_parent(lv_event_get_target_obj(e));
+    if (!row)
+        return;
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED)
+        lv_obj_add_state(row, LV_STATE_FOCUS_KEY);
+    else
+        lv_obj_remove_state(row, LV_STATE_FOCUS_KEY);
+}
+
+static void pagerApplyInsetFocus(lv_obj_t *obj)
+{
+    if (!obj)
+        return;
+    if (obj == objects.boot_logo_button) {
+        const lv_style_selector_t focus = (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
+        lv_obj_set_style_outline_width(obj, 0, focus);
+        lv_obj_set_style_border_width(obj, 0, focus);
+    } else if (obj == objects.bluetooth_button) {
+        const lv_style_selector_t markSelectors[] = {(lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DEFAULT,
+                                                     (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+                                                     (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+                                                     (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_PRESSED};
+        for (lv_style_selector_t selector : markSelectors) {
+            lv_obj_set_style_outline_width(obj, 0, selector);
+            lv_obj_set_style_border_width(obj, 0, selector);
+        }
+    } else if (lv_obj_check_type(obj, &lv_buttonmatrix_class)) {
+        const lv_style_selector_t focus = (lv_style_selector_t)LV_PART_ITEMS | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
+        lv_obj_set_style_outline_width(obj, 0, focus);
+        lv_obj_set_style_border_width(obj, 2, focus);
+        lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), focus);
+    } else if (lv_obj_check_type(obj, &lv_button_class) && lv_obj_get_parent(obj) &&
+               lv_obj_get_parent(lv_obj_get_parent(obj)) == objects.nodes_panel) {
+        const lv_style_selector_t focus = (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
+        const lv_style_selector_t pressed = (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_PRESSED;
+        lv_obj_t *row = lv_obj_get_parent(obj);
+        lv_obj_set_style_border_width(obj, 0, focus);
+        lv_obj_set_style_outline_width(obj, 0, focus);
+        lv_obj_set_style_border_width(row, 2, focus);
+        lv_obj_set_style_border_color(row, lv_color_hex(0xaafbff), focus);
+        lv_obj_add_event_cb(obj, pagerNodeFocusEvent, LV_EVENT_FOCUSED, nullptr);
+        lv_obj_add_event_cb(obj, pagerNodeFocusEvent, LV_EVENT_DEFOCUSED, nullptr);
+        lv_obj_set_style_transform_width(obj, 0, pressed);
+        lv_obj_set_style_transform_height(obj, 0, pressed);
+    } else if (lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_imagebutton_class) ||
+               lv_obj_check_type(obj, &lv_textarea_class) || lv_obj_check_type(obj, &lv_dropdown_class) ||
+               lv_obj_check_type(obj, &lv_switch_class) || lv_obj_check_type(obj, &lv_checkbox_class)) {
+        const lv_style_selector_t focus = (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
+        lv_obj_set_style_outline_width(obj, 0, focus);
+        lv_obj_set_style_border_width(obj, 2, focus);
+        lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), focus);
+    } else if (lv_obj_check_type(obj, &lv_slider_class)) {
+        const lv_style_selector_t focus = (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
+        const lv_style_selector_t knobFocus = (lv_style_selector_t)LV_PART_KNOB | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
+        lv_obj_set_style_outline_width(obj, 0, focus);
+        lv_obj_set_style_border_width(obj, 2, knobFocus);
+        lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), knobFocus);
+    }
+}
+
+static void pagerScrollPanelKey(lv_event_t *e)
+{
+    const void *param = lv_event_get_param(e);
+    lv_obj_t *target = static_cast<lv_obj_t *>(lv_event_get_target(e));
+    if (!param || !target || lv_obj_check_type(target, &lv_textarea_class))
+        return;
+
+    const uint32_t key = *static_cast<const uint32_t *>(param);
+    lv_obj_t *panel = target;
+    while (panel && panel != objects.settings_about_panel && panel != objects.tools_statistics_panel &&
+           panel != objects.tools_packet_log_panel)
+        panel = lv_obj_get_parent(panel);
+    if (!panel)
+        return;
+
+    if (key == LV_KEY_DOWN)
+        lv_obj_scroll_by_bounded(panel, 0, -80, LV_ANIM_ON);
+    else if (key == LV_KEY_UP)
+        lv_obj_scroll_by_bounded(panel, 0, 80, LV_ANIM_ON);
+    else if (key == LV_KEY_ESC || key == LV_KEY_LEFT)
+        lv_obj_send_event(objects.settings_button, LV_EVENT_CLICKED, nullptr);
+    else
+        return;
+    lv_event_stop_processing(e);
+}
+
+static lv_obj_tree_walk_res_t pagerApplyInsetFocusWalk(lv_obj_t *obj, void *)
+{
+    pagerApplyInsetFocus(obj);
+    if (obj)
+        lv_obj_add_event_cb(obj, pagerScrollPanelKey, LV_EVENT_KEY, nullptr);
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+
+static void pagerApplyInsetFocusChildCreated(lv_event_t *e)
+{
+    lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_param(e));
+    pagerApplyInsetFocus(obj);
+    if (obj)
+        lv_obj_add_event_cb(obj, pagerScrollPanelKey, LV_EVENT_KEY, nullptr);
+}
+
+static lv_obj_tree_walk_res_t pagerApplyScrollOnFocusWalk(lv_obj_t *obj, void *data)
+{
+    lv_group_t *group = static_cast<lv_group_t *>(data);
+    if (obj && group && lv_obj_get_group(obj) == group)
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+
+static void pagerApplyScrollOnFocus(lv_obj_t *panel)
+{
+    lv_group_t *group = lv_group_get_default();
+    if (panel && group)
+        lv_obj_tree_walk(panel, pagerApplyScrollOnFocusWalk, group);
+}
+
+#endif
+
 void TFTView_320x240::apply_hotfix(void)
 {
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+    lv_obj_set_style_flex_flow(objects.home_container, LV_FLEX_FLOW_ROW_WRAP, LV_PART_MAIN | LV_STATE_FOCUSED);
+    lv_obj_set_style_flex_cross_place(objects.home_container, LV_FLEX_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_FOCUSED);
+    lv_obj_t *pagerFocusScreens[] = {objects.main_screen, objects.boot_screen, objects.blank_screen, objects.lock_screen,
+                                     objects.calibration_screen};
+    for (lv_obj_t *screen : pagerFocusScreens) {
+        if (screen) {
+            lv_obj_tree_walk(screen, pagerApplyInsetFocusWalk, nullptr);
+            lv_obj_add_event_cb(screen, pagerApplyInsetFocusChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
+        }
+    }
+    lv_obj_remove_state(objects.boot_logo_button, LV_STATE_FOCUSED);
+    lv_obj_remove_state(objects.boot_logo_button, LV_STATE_FOCUS_KEY);
+    lv_obj_remove_state(objects.boot_logo_button, LV_STATE_PRESSED);
+    pagerApplyScrollOnFocus(objects.home_container);
+    pagerApplyScrollOnFocus(objects.groups_panel);
+    pagerApplyScrollOnFocus(objects.settings_channel_panel);
+    pagerApplyScrollOnFocus(objects.tab_page_basic_settings);
+    pagerApplyScrollOnFocus(objects.tab_page_tools);
+    if (lv_group_t *group = lv_group_get_default()) {
+        lv_obj_t *mapButtons[] = {objects.gps_lock_button,    objects.zoom_in_button,    objects.zoom_out_button,
+                                  objects.arrow_up_button,    objects.arrow_left_button, objects.nav_button,
+                                  objects.arrow_right_button, objects.arrow_down_button};
+        for (lv_obj_t *button : mapButtons) {
+            lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+            lv_group_remove_obj(button);
+        }
+        for (lv_obj_t *button : mapButtons) {
+            lv_group_add_obj(group, button);
+        }
+    }
+    lv_obj_set_width(objects.settings_user_long_textarea, LV_PCT(80));
+    lv_obj_set_width(objects.settings_wifi_ssid_textarea, LV_PCT(80));
+    lv_obj_set_width(objects.settings_wifi_password_textarea, LV_PCT(80));
+    lv_obj_set_width(objects.settings_modify_channel_name_textarea, LV_PCT(82));
+    lv_obj_set_width(objects.settings_modify_channel_psk_textarea, LV_PCT(82));
+    lv_obj_set_width(objects.setup_user_long_textarea, LV_PCT(80));
+#endif
     // lv_imagebutton widgets are not group-default in LVGL, so add map controls explicitly.
     if (lv_group_t *group = lv_group_get_default()) {
         lv_group_add_obj(group, objects.nav_button);
@@ -1212,6 +1660,11 @@ void TFTView_320x240::apply_hotfix(void)
         for (int i = 0; i < 6; i++) {
             lv_obj_set_size(button[i], 72, 72);
         }
+    } else if (h == 480 && v == 222) {
+        lv_obj_t *compactNavigationIcons[] = {objects.home_button,     objects.nodes_button, objects.groups_button,
+                                              objects.messages_button, objects.map_button,   objects.settings_button};
+        for (lv_obj_t *icon : compactNavigationIcons)
+            lv_obj_set_size(icon, 32, 32);
     }
 
     NavigationPanelLayout::configure(objects.button_panel,
@@ -1277,6 +1730,21 @@ void TFTView_320x240::apply_hotfix(void)
     lv_obj_remove_flag(objects.detector_start_button_panel, LV_OBJ_FLAG_HIDDEN);
 
     lv_textarea_set_placeholder_text(objects.message_input_area, _("Enter Text ..."));
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+    lv_obj_set_style_text_font(objects.message_input_area, &device_ui_japanese_font, LV_PART_MAIN);
+    japaneseInputStatus = lv_label_create(objects.messages_panel);
+    lv_obj_set_width(japaneseInputStatus, LV_PCT(85));
+    lv_obj_align(japaneseInputStatus, LV_ALIGN_BOTTOM_LEFT, 6, -27);
+    lv_obj_set_style_text_font(japaneseInputStatus, &device_ui_japanese_font, LV_PART_MAIN);
+    lv_obj_set_style_text_color(japaneseInputStatus, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(japaneseInputStatus, colorDarkGray, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(japaneseInputStatus, LV_OPA_COVER, LV_PART_MAIN);
+    lv_label_set_long_mode(japaneseInputStatus, LV_LABEL_LONG_DOT);
+    lv_obj_set_floating(japaneseInputStatus, true);
+    lv_obj_set_hidden(japaneseInputStatus, true);
+    TLoraPagerKeyboardInputDriver::setJapaneseImeTarget(objects.message_input_area);
+    TDeckKeyboardInputDriver::setJapaneseImeTarget(objects.message_input_area);
+#endif
     lv_textarea_set_placeholder_text(objects.nodes_filter_name_area, _("!Enter Filter ..."));
     lv_textarea_set_placeholder_text(objects.nodes_hl_name_area, _("Enter Filter ..."));
 
@@ -1478,6 +1946,22 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.home_lora_button, this->ui_event_LoRaButton, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(objects.home_bell_button, this->ui_event_BellButton, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.home_location_button, this->ui_event_LocationButton, LV_EVENT_LONG_PRESSED, NULL);
+#if defined(HAS_QZSS_DCR)
+    lv_obj_add_event_cb(objects.home_location_button, this->ui_event_LocationButton, LV_EVENT_SHORT_CLICKED, NULL);
+    muiM10QzssLabel = lv_label_create(lv_obj_get_parent(objects.home_location_label));
+    lv_obj_add_flag(muiM10QzssLabel, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_size(muiM10QzssLabel, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_font(muiM10QzssLabel, &ui_font_montserrat_14, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(muiM10QzssLabel, lv_obj_get_style_bg_color(objects.home_location_label, LV_PART_MAIN),
+                              LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(muiM10QzssLabel, lv_obj_get_style_bg_opa(objects.home_location_label, LV_PART_MAIN),
+                            LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_line_space(muiM10QzssLabel, lv_obj_get_style_text_line_space(objects.home_location_label, LV_PART_MAIN),
+                                     LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(muiM10QzssLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_label_set_recolor(muiM10QzssLabel, true);
+    lv_label_set_long_mode(muiM10QzssLabel, LV_LABEL_LONG_CLIP);
+#endif
     lv_obj_add_event_cb(objects.home_wlan_button, this->ui_event_WLANButton, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(objects.home_mqtt_button, this->ui_event_MQTTButton, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.home_transfer_button, this->ui_event_home_transfer_button, LV_EVENT_LONG_PRESSED, NULL);
@@ -1504,22 +1988,22 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.alert_panel, this->ui_event_AlertButton, LV_EVENT_CLICKED, NULL);
 
     // keyboard
+    lv_obj_t *keyboardButtons[] = {objects.keyboard_button_0, objects.keyboard_button_1,  objects.keyboard_button_2,
+                                   objects.keyboard_button_3, objects.keyboard_button_4,  objects.keyboard_button_5,
+                                   objects.keyboard_button_6, objects.keyboard_button_7,  objects.keyboard_button_8,
+                                   objects.keyboard_button_9, objects.keyboard_button_10, objects.keyboard_button_11,
+                                   objects.keyboard_button_12};
+    for (uintptr_t i = 0; i < sizeof(keyboardButtons) / sizeof(keyboardButtons[0]); ++i) {
+#if defined(MESHTASTIC_DEVICE_UI_DISABLE_SOFTWARE_KEYBOARD)
+        lv_obj_add_flag(keyboardButtons[i], LV_OBJ_FLAG_HIDDEN);
+        lv_group_remove_obj(keyboardButtons[i]);
+#else
+        lv_obj_add_event_cb(keyboardButtons[i], ui_event_KeyboardButton, LV_EVENT_CLICKED, reinterpret_cast<void *>(i));
+#endif
+    }
     lv_obj_add_event_cb(objects.keyboard, ui_event_Keyboard, LV_EVENT_CLICKED, this);
     lv_obj_add_event_cb(objects.keyboard, kbdRememberSelection, (lv_event_code_t)(LV_EVENT_KEY | LV_EVENT_PREPROCESS), NULL);
     lv_obj_add_event_cb(objects.keyboard, ui_event_Keyboard, LV_EVENT_KEY, this);
-    lv_obj_add_event_cb(objects.keyboard_button_0, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)0);
-    lv_obj_add_event_cb(objects.keyboard_button_1, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)1);
-    lv_obj_add_event_cb(objects.keyboard_button_2, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)2);
-    lv_obj_add_event_cb(objects.keyboard_button_3, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)3);
-    lv_obj_add_event_cb(objects.keyboard_button_4, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)4);
-    lv_obj_add_event_cb(objects.keyboard_button_5, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)5);
-    lv_obj_add_event_cb(objects.keyboard_button_6, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)6);
-    lv_obj_add_event_cb(objects.keyboard_button_7, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)7);
-    lv_obj_add_event_cb(objects.keyboard_button_8, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)8);
-    lv_obj_add_event_cb(objects.keyboard_button_9, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)9);
-    lv_obj_add_event_cb(objects.keyboard_button_10, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)10);
-    lv_obj_add_event_cb(objects.keyboard_button_11, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)11);
-    lv_obj_add_event_cb(objects.keyboard_button_12, ui_event_KeyboardButton, LV_EVENT_CLICKED, (void *)12);
 
     // message text area
     // Remove the LV_EVENT_ALL registration and replace it with these:
@@ -1530,6 +2014,10 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.message_input_area, ui_event_message_ready, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.message_input_area, ui_event_message_ready, LV_EVENT_KEY, NULL);
     lv_obj_add_event_cb(objects.message_input_area, ui_event_message_ready, LV_EVENT_READY, NULL);
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+    lv_obj_add_event_cb(objects.message_input_area, ui_event_japanese_input,
+                        static_cast<lv_event_code_t>(LV_EVENT_KEY | LV_EVENT_PREPROCESS), nullptr);
+#endif
 
     // text area edit-mode tracking (focus-driven, independent from virtual keyboard visibility)
     lv_obj_add_event_cb(objects.settings_user_short_textarea, ui_event_textarea_edit_mode, LV_EVENT_ALL, NULL);
@@ -1551,6 +2039,7 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.basic_settings_modem_preset_button, ui_event_preset_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_wifi_button, ui_event_wifi_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_language_button, ui_event_language_button, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(objects.basic_settings_timezone_button, ui_event_timezone_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_channel_button, ui_event_channel_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_timeout_button, ui_event_timeout_button, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.basic_settings_screen_lock_button, ui_event_screen_lock_button, LV_EVENT_CLICKED, NULL);
@@ -1960,7 +2449,7 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
             return;
         }
 
-        if (c == LV_KEY_ESC) {
+        if (c == LV_KEY_ESC || c == LV_KEY_BACKSPACE) {
             // leave reboot screen
             if (THIS->activeSettings == eReboot) {
                 lv_obj_send_event(objects.cancel_reboot_button, LV_EVENT_CLICKED, nullptr);
@@ -1981,9 +2470,8 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
             return;
         }
 
-        // Handle ESC/LEFT to return to main menu from any right panel.
-        // TODO: Check for devices that have only a backspace key
-        if (c == LV_KEY_ESC || c == LV_KEY_LEFT) {
+        // Handle ESC/LEFT/BACKSPACE to return to main menu from any right panel.
+        if (c == LV_KEY_ESC || c == LV_KEY_LEFT || c == LV_KEY_BACKSPACE) {
             // Clean up any overlays (keyboard, QR code, popups, settings dialogs) before returning to menu
             THIS->cleanupAllOverlays();
             THIS->setInputGroup(groups.mainButtons);
@@ -2100,19 +2588,27 @@ void TFTView_320x240::ui_event_scroll_panel(lv_event_t *e)
     lv_obj_t *panel = (lv_obj_t *)lv_event_get_target(e);
     uint32_t key = lv_event_get_key(e);
 
-    // Define how many pixels to scroll per keypress
+    lv_indev_t *indev = lv_indev_active();
+    const bool encoder = indev && lv_indev_get_type(indev) == LV_INDEV_TYPE_ENCODER;
     const lv_coord_t scroll_step = 80;
-
+    if (encoder && key == LV_KEY_ENTER) {
+        if (lv_group_t *group = lv_indev_get_group(indev))
+            lv_group_set_editing(group, false);
+        lv_event_stop_processing(e);
+        return;
+    }
+    if (encoder && (key == LV_KEY_LEFT || key == LV_KEY_RIGHT)) {
+        lv_obj_scroll_by_bounded(panel, 0, key == LV_KEY_RIGHT ? -scroll_step : scroll_step, LV_ANIM_ON);
+        lv_event_stop_processing(e);
+        return;
+    }
     if (key == LV_KEY_DOWN) {
         lv_obj_scroll_by_bounded(panel, 0, -scroll_step, LV_ANIM_ON);
     } else if (key == LV_KEY_UP) {
         lv_obj_scroll_by_bounded(panel, 0, scroll_step, LV_ANIM_ON);
     }
-    if (key == LV_KEY_ESC || key == LV_KEY_LEFT) {
-        input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Unknown);
-        THIS->setInputGroup(groups.mainButtons);
-        lv_obj_t *target = THIS->lastMainButton ? THIS->lastMainButton : objects.home_button;
-        lv_group_focus_obj(target);
+    if (key == LV_KEY_ESC || key == LV_KEY_BACKSPACE || key == LV_KEY_LEFT) {
+        THIS->ui_set_active(objects.settings_button, objects.controller_panel, objects.top_settings_panel);
         lv_event_stop_processing(e);
         return;
     }
@@ -2283,6 +2779,20 @@ void TFTView_320x240::ui_event_MapButton(lv_event_t *e)
             ignoreClicked = false;
             return;
         }
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+        lv_indev_t *indev = lv_indev_active();
+        if (indev && lv_indev_get_type(indev) == LV_INDEV_TYPE_ENCODER) {
+            if (THIS->activePanel != objects.map_panel) {
+                THIS->ui_set_active(objects.map_button, objects.map_panel, objects.top_map_panel);
+                THIS->loadMap();
+            }
+            THIS->setMapInputState(input_policy::FocusSemantic::MapControls);
+            lv_obj_add_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN);
+            if (lv_group_t *group = lv_group_get_default())
+                lv_group_focus_obj(objects.gps_lock_button);
+            return;
+        }
+#endif
         // from the button menu the (previewed) map is entered instead of toggling its controls
         const bool fromButtonMenu =
             THIS->inputdriver->hasKeyboardDevice() && lv_indev_get_group(THIS->inputdriver->getKeyboard()) == groups.mainButtons;
@@ -2338,16 +2848,25 @@ void TFTView_320x240::ui_event_ChatButton(lv_event_t *e)
     static bool ignoreClicked = false;
     lv_event_code_t event_code = lv_event_get_code(e);
     lv_obj_t *target = lv_event_get_target_obj(e);
+    if (target != lv_event_get_current_target_obj(e)) {
+        return;
+    }
     lv_obj_t *delBtn = target->LV_OBJ_IDX(1);
-    if (event_code == LV_EVENT_LONG_PRESSED) {
+    if (event_code == LV_EVENT_PRESSED) {
+        ignoreClicked = false;
+    } else if (event_code == LV_EVENT_LONG_PRESSED) {
         ignoreClicked = true;
-        lv_obj_t *delBtn = target->LV_OBJ_IDX(1);
         lv_obj_remove_flag(delBtn, LV_OBJ_FLAG_HIDDEN);
     } else if ((event_code == LV_EVENT_DEFOCUSED || event_code == LV_EVENT_LEAVE)) {
         lv_obj_add_flag(delBtn, LV_OBJ_FLAG_HIDDEN);
+        ignoreClicked = false;
     } else if (event_code == LV_EVENT_CLICKED) {
-        if (ignoreClicked) { // prevent long press to enter this setting
+        if (ignoreClicked) { // prevent the long-press release from selecting the chat
             ignoreClicked = false;
+            return;
+        }
+        if (!lv_obj_has_flag(delBtn, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_send_event(delBtn, LV_EVENT_CLICKED, nullptr);
             return;
         }
         lv_obj_set_style_border_color(target, colorMidGray, LV_PART_MAIN);
@@ -2500,8 +3019,19 @@ void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
     auto applyBellState = []() {
         if (THIS->db.uiConfig.ring_tone_id == 0)
             THIS->db.uiConfig.ring_tone_id = 1;
+#if defined(USE_I2S_BUZZER)
+        sendAlertRingtone(THIS->controller, static_cast<uint8_t>(THIS->db.uiConfig.ring_tone_id), THIS->ownNode);
+#else
         const uint32_t tone = THIS->db.uiConfig.alert_enabled ? THIS->db.uiConfig.ring_tone_id : 0;
         THIS->controller->sendConfig(ringtone[tone].rtttl, THIS->ownNode);
+#endif
+        if (THIS->db.module_config.has_external_notification) {
+            auto &notification = THIS->db.module_config.external_notification;
+            if (notification.alert_message_buzzer != THIS->db.uiConfig.alert_enabled) {
+                notification.alert_message_buzzer = THIS->db.uiConfig.alert_enabled;
+                THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{notification}, THIS->ownNode);
+            }
+        }
         THIS->setBellText(THIS->db.uiConfig.banner_enabled, THIS->db.uiConfig.alert_enabled);
         THIS->controller->storeUIConfig(THIS->db.uiConfig);
     };
@@ -2536,6 +3066,13 @@ void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
 void TFTView_320x240::ui_event_LocationButton(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
+#if defined(HAS_QZSS_DCR)
+    if (event_code == LV_EVENT_SHORT_CLICKED && THIS->configComplete && THIS->activeSettings == eNone) {
+        QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
+        muiRefreshQzssStatus();
+        return;
+    }
+#endif
     if (event_code == LV_EVENT_PRESSED && THIS->configComplete) {
         // TODO: figure out if there is a way to enabled GPS without a reboot (ala triple-click)
         // over phone api and switch between enabled/disabled with short press
@@ -2732,6 +3269,10 @@ void TFTView_320x240::ui_event_MemoryButton(lv_event_t *e)
 
 void TFTView_320x240::ui_event_QrButton(lv_event_t *e)
 {
+    if (!lv_obj_has_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN)) {
+        THIS->ui_event_CancelQrButton(e);
+        return;
+    }
     meshtastic_SharedContact contact{.node_num = THIS->ownNode, .has_user = true, .user = THIS->db.user, .should_ignore = false};
 
     meshtastic_Data_payload_t payload;
@@ -2774,6 +3315,10 @@ void TFTView_320x240::ui_event_KeyboardButton(lv_event_t *e)
         switch (keyBtnIdx) {
         case 0:
             if (kbdSlideState == eKbdHidden) {
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+                if (japaneseIme.composing() && !commitJapaneseInput(objects.message_input_area, THIS->chatMessageByteLimit()))
+                    return;
+#endif
                 lv_obj_remove_flag(objects.keyboard, LV_OBJ_FLAG_HIDDEN);
                 THIS->showKeyboard(objects.message_input_area);
             } else if (kbdSlideState == eKbdShown) {
@@ -2902,22 +3447,80 @@ void TFTView_320x240::activateTextareaIfUnfocused(TFTView_320x240 *view, lv_obj_
     }
 }
 
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+size_t TFTView_320x240::chatMessageByteLimit() const
+{
+    const auto channelOrNode = reinterpret_cast<uintptr_t>(activeMsgContainer->user_data);
+    const bool direct = channelOrNode >= c_max_channels;
+    const auto channel = direct ? nodeChannel(channelOrNode) : channelOrNode;
+    const bool authenticated =
+        (direct && nodeHasKey(channelOrNode)) ||
+        (channel < c_max_channels && db.channel[channel].has_settings && db.channel[channel].settings.use_aead);
+    // A 255-byte frame carries a 16-byte header, 7 bytes of text Data fields, and an optional 12-byte tag/nonce.
+    return authenticated ? 220 : 232;
+}
+
+void TFTView_320x240::ui_event_japanese_input(lv_event_t *e)
+{
+    const auto *param = static_cast<const uint32_t *>(lv_event_get_param(e));
+    if (!param || !THIS || THIS->evacuatingChatFocus)
+        return;
+
+    const uint32_t key = *param;
+    auto *textarea = lv_event_get_target_obj(e);
+    const auto commit = [textarea]() { return commitJapaneseInput(textarea, THIS->chatMessageByteLimit()); };
+    if (key == JapaneseIme::toggleKey) {
+        lv_event_stop_processing(e);
+        if (!japaneseIme.composing() || commit()) {
+            japaneseInputEnabled = !japaneseInputEnabled;
+            showJapaneseInput();
+        }
+    } else if (japaneseInputEnabled && key <= 0x7F && japaneseIme.accepts(static_cast<char>(key))) {
+        lv_event_stop_processing(e);
+        if (japaneseIme.candidateNumber() && !commit())
+            return;
+        if (japaneseIme.append(static_cast<char>(key)))
+            showJapaneseInput();
+        else
+            showChatLengthError();
+    } else if (japaneseInputEnabled && japaneseIme.composing()) {
+        if (key == ' ' || key == LV_KEY_BACKSPACE) {
+            lv_event_stop_processing(e);
+            if (key == ' ')
+                japaneseIme.cycleCandidate();
+            else
+                japaneseIme.backspace();
+            showJapaneseInput();
+        } else if (key != LV_KEY_ENTER && key != LV_KEY_ESC && !commit()) {
+            lv_event_stop_processing(e);
+        }
+    } else {
+        showJapaneseInput();
+    }
+}
+#endif
+
 void TFTView_320x240::ui_event_message_ready(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
+    if (THIS && THIS->evacuatingChatFocus)
+        return;
     ILOG_DEBUG("ui_event_message_ready: event_code=%d", event_code);
     if (event_code == LV_EVENT_FOCUSED) {
-        // Ignore internal focus evacuation so it does not hijack the active group or edit state.
-        if (THIS && THIS->evacuatingChatFocus)
-            return;
         if (THIS && THIS->defaultPanelGroup)
             THIS->setInputGroup(THIS->defaultPanelGroup);
         TextareaEditContext::focus(lv_event_get_target_obj(e));
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+        showJapaneseInput();
+#endif
         return;
     }
 
     if (event_code == LV_EVENT_DEFOCUSED || event_code == LV_EVENT_LEAVE || event_code == LV_EVENT_CANCEL) {
         TextareaEditContext::release(lv_event_get_target_obj(e));
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+        lv_obj_set_hidden(japaneseInputStatus, true);
+#endif
         return;
     }
     if (event_code == LV_EVENT_CLICKED) {
@@ -2945,8 +3548,22 @@ void TFTView_320x240::ui_event_message_ready(lv_event_t *e)
 #endif
 
     if (event_code == LV_EVENT_READY) {
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+        if (japaneseIme.composing()) {
+            commitJapaneseInput(objects.message_input_area, THIS->chatMessageByteLimit());
+            lv_event_stop_processing(e);
+            return;
+        }
+#endif
         char *txt = (char *)lv_textarea_get_text(objects.message_input_area);
         uint32_t len = strlen(txt);
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+        if (len > THIS->chatMessageByteLimit()) {
+            showChatLengthError();
+            lv_event_stop_processing(e);
+            return;
+        }
+#endif
         if (len) {
             if (txt[len - 1] == ' ') { // use space+return combo to start new line in same message
                 lv_textarea_add_char(objects.message_input_area, CR_REPLACEMENT);
@@ -2966,6 +3583,10 @@ void TFTView_320x240::ui_event_quick_chat_button(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_CLICKED || event_code == LV_EVENT_LONG_PRESSED) {
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+        if (japaneseIme.composing() && !commitJapaneseInput(objects.message_input_area, THIS->chatMessageByteLimit()))
+            return;
+#endif
         lv_obj_add_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *btn = lv_event_get_target_obj(e);
         if (btn && btn->spec_attr && btn->spec_attr->children[0]) {
@@ -3087,6 +3708,18 @@ void TFTView_320x240::ui_event_language_button(lv_event_t *e)
         THIS->disablePanel(objects.controller_panel);
         THIS->disablePanel(objects.tab_page_basic_settings);
         THIS->activeSettings = eLanguage;
+    }
+}
+
+void TFTView_320x240::ui_event_timezone_button(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED && THIS->activeSettings == eNone && THIS->db.config.has_device) {
+        lv_dropdown_set_selected(objects.settings_tzzone, pagerTimezoneIndex(THIS->db.config.device.tzdef));
+        lv_obj_remove_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
+        lv_group_focus_obj(objects.settings_tzzone);
+        THIS->disablePanel(objects.controller_panel);
+        THIS->disablePanel(objects.tab_page_basic_settings);
+        THIS->activeSettings = eTimezone;
     }
 }
 
@@ -3273,6 +3906,57 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
         }
 
         lv_dropdown_set_selected(objects.settings_ringtone_dropdown, THIS->db.uiConfig.ring_tone_id - 1);
+#if defined(USE_I2S_BUZZER)
+        if (!alertVolumeSlider) {
+            lv_obj_set_height(objects.settings_alert_buzzer_panel, 180);
+            alertVolumeLabel = lv_label_create(objects.settings_alert_buzzer_panel);
+            lv_obj_set_pos(alertVolumeLabel, 10, 64);
+            alertVolumeSlider = lv_slider_create(objects.settings_alert_buzzer_panel);
+            lv_obj_set_pos(alertVolumeSlider, LV_PCT(10), 92);
+            lv_obj_set_size(alertVolumeSlider, LV_PCT(80), 10);
+            lv_slider_set_range(alertVolumeSlider, 0, 100);
+            lv_obj_set_style_bg_image_src(alertVolumeSlider, &img_knob_logo_image, LV_PART_KNOB | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_color(alertVolumeSlider, lv_color_hex(0x67ea94), LV_PART_KNOB | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_image_recolor(alertVolumeSlider, lv_color_hex(0x000000), LV_PART_KNOB | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_image_recolor_opa(alertVolumeSlider, 255, LV_PART_KNOB | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_color(alertVolumeSlider, lv_color_hex(0x436c70), LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_grad_dir(alertVolumeSlider, LV_GRAD_DIR_HOR, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_grad_color(alertVolumeSlider, lv_color_hex(0xa8cacd), LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_obj_set_style_border_color(alertVolumeSlider, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_obj_set_style_border_width(alertVolumeSlider, 1, LV_PART_INDICATOR | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_color(alertVolumeSlider, lv_color_hex(0x436c70), LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_border_color(alertVolumeSlider, lv_color_hex(0x67ea94), LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_border_width(alertVolumeSlider, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_add_flag(alertVolumeSlider, LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_add_event_cb(
+                alertVolumeSlider,
+                [](lv_event_t *event) {
+                    auto *slider = static_cast<lv_obj_t *>(lv_event_get_target(event));
+                    auto *label = static_cast<lv_obj_t *>(lv_event_get_user_data(event));
+                    updateAlertVolumeLabel(label, lv_slider_get_value(slider));
+                },
+                LV_EVENT_VALUE_CHANGED, alertVolumeLabel);
+            if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown))
+                lv_group_add_obj(group, alertVolumeSlider);
+        }
+        lv_slider_set_value(alertVolumeSlider, alertVolume, LV_ANIM_OFF);
+        updateAlertVolumeLabel(alertVolumeLabel, alertVolume);
+#endif
+        if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown)) {
+            lv_obj_t *focusOrder[] = {
+                objects.settings_alert_buzzer_switch,
+                objects.settings_ringtone_dropdown,
+#if defined(USE_I2S_BUZZER)
+                alertVolumeSlider,
+#endif
+                objects.obj15__ok_button_w,
+                objects.obj15__cancel_button_w,
+            };
+            for (lv_obj_t *obj : focusOrder)
+                lv_group_remove_obj(obj);
+            for (lv_obj_t *obj : focusOrder)
+                lv_group_add_obj(group, obj);
+        }
         lv_obj_remove_flag(objects.settings_alert_buzzer_panel, LV_OBJ_FLAG_HIDDEN);
         lv_group_focus_obj(objects.settings_alert_buzzer_switch);
         THIS->disablePanel(objects.controller_panel);
@@ -4596,6 +5280,57 @@ void TFTView_320x240::removeSpinner(void)
 
 void TFTView_320x240::ui_event_node_details(lv_event_t *e)
 {
+#if defined(HAS_QZSS_DCR)
+    const uint32_t nodeNum = THIS->currentNode;
+    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
+        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+        const NodeRecord *record = THIS->nodeRecord(nodeNum);
+        if (record) {
+            THIS->setNodeImage(nodeNum, static_cast<MeshtasticView::eRole>(record->user.role), record->unmessagable,
+                               objects.node_details_image);
+            lv_label_set_text(objects.node_details_name_label, THIS->nodeDisplayName(nodeNum));
+            lv_label_set_text(objects.node_details_name_short_label, THIS->nodeShortName(nodeNum));
+            lv_label_set_text(objects.node_details_battery_label, "");
+
+            QzssDcr::SatelliteReceptionStatus status{};
+            const uint8_t svId = static_cast<uint8_t>(nodeNum - QzssDcr::MICHIBIKI_NODE_NUM_BASE);
+            if (QzssDcr::getSatelliteReceptionStatus(svId, status)) {
+                char signalText[32] = {};
+                if (status.cno && status.hasL1S) {
+                    std::snprintf(signalText, sizeof(signalText), "C/N0 %u MT%u", static_cast<unsigned>(status.cno),
+                                  static_cast<unsigned>(status.messageType));
+                } else if (status.cno) {
+                    std::snprintf(signalText, sizeof(signalText), "C/N0 %u L1S —", static_cast<unsigned>(status.cno));
+                } else if (status.hasL1S) {
+                    std::snprintf(signalText, sizeof(signalText), "MT%u", static_cast<unsigned>(status.messageType));
+                } else {
+                    std::snprintf(signalText, sizeof(signalText), "L1S —");
+                }
+                lv_label_set_text(objects.node_details_signal_label, signalText);
+
+                char ageText[24] = {};
+                if (!status.hasL1S) {
+                    std::snprintf(ageText, sizeof(ageText), "L1S: —");
+                } else if (status.lastL1SAgeSeconds < 60) {
+                    std::snprintf(ageText, sizeof(ageText), "L1S: %us", static_cast<unsigned>(status.lastL1SAgeSeconds));
+                } else if (status.lastL1SAgeSeconds < 3600) {
+                    std::snprintf(ageText, sizeof(ageText), "L1S: %um", static_cast<unsigned>(status.lastL1SAgeSeconds / 60));
+                } else if (status.lastL1SAgeSeconds < 86400) {
+                    std::snprintf(ageText, sizeof(ageText), "L1S: %uh", static_cast<unsigned>(status.lastL1SAgeSeconds / 3600));
+                } else {
+                    std::snprintf(ageText, sizeof(ageText), "L1S: %ud", static_cast<unsigned>(status.lastL1SAgeSeconds / 86400));
+                }
+                lv_label_set_text(objects.node_details_last_heard_label, ageText);
+            }
+        }
+    } else {
+        lv_label_set_text_static(objects.node_details_name_label, "Meshtastic");
+        lv_label_set_text_static(objects.node_details_name_short_label, "ABCD");
+        lv_label_set_text_static(objects.node_details_battery_label, "100%");
+        lv_label_set_text_static(objects.node_details_last_heard_label, "now");
+        lv_label_set_text_static(objects.node_details_signal_label, "RSSI: 0.0 SNR: 0.0");
+    }
+#endif
     THIS->ui_set_active(objects.settings_button, objects.details_panel, objects.top_nodes_panel);
 }
 
@@ -5680,6 +6415,22 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
             lv_group_focus_obj(objects.basic_settings_language_button);
             break;
         }
+        case eTimezone: {
+            meshtastic_Config_DeviceConfig &device = THIS->db.config.device;
+            const uint32_t index = lv_dropdown_get_selected(objects.settings_tzzone);
+            if (index < sizeof(pagerTimezoneOptions) / sizeof(pagerTimezoneOptions[0]) &&
+                strcmp(device.tzdef, pagerTimezoneOptions[index].value) != 0) {
+                strncpy(device.tzdef, pagerTimezoneOptions[index].value, sizeof(device.tzdef));
+                device.tzdef[sizeof(device.tzdef) - 1] = '\0';
+                setenv("TZ", device.tzdef, 1);
+                tzset();
+                THIS->controller->sendConfig(meshtastic_Config_DeviceConfig{device}, THIS->ownNode);
+                pagerUpdateTimezoneLabel(device.tzdef);
+            }
+            lv_obj_add_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
+            lv_group_focus_obj(objects.basic_settings_timezone_button);
+            break;
+        }
         case eScreenTimeout: {
             uint32_t value = lv_slider_get_value(objects.screen_timeout_slider);
             if (value > 5)
@@ -5799,12 +6550,20 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
                 }
                 THIS->notifyReboot(true);
                 THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{config}, THIS->ownNode);
+            } else if (!alert_message && config.alert_message_buzzer) {
+                config.alert_message_buzzer = false;
+                THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{config}, THIS->ownNode);
             }
 
             // the banner setting is not part of this dialog and stays untouched
             THIS->db.uiConfig.alert_enabled = alert_message;
             THIS->db.uiConfig.ring_tone_id = tone;
+#if defined(USE_I2S_BUZZER)
+            alertVolume = static_cast<uint8_t>(lv_slider_get_value(alertVolumeSlider));
+            sendAlertRingtone(THIS->controller, static_cast<uint8_t>(tone), THIS->ownNode);
+#else
             THIS->controller->sendConfig(ringtone[alert_message ? tone : 0].rtttl, THIS->ownNode);
+#endif
             THIS->setBellText(THIS->db.uiConfig.banner_enabled, THIS->db.uiConfig.alert_enabled);
             THIS->controller->storeUIConfig(THIS->db.uiConfig);
 
@@ -5959,6 +6718,11 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
         case TFTView_320x240::eLanguage: {
             lv_obj_add_flag(objects.settings_language_panel, LV_OBJ_FLAG_HIDDEN);
             lv_group_focus_obj(objects.basic_settings_language_button);
+            break;
+        }
+        case TFTView_320x240::eTimezone: {
+            lv_obj_add_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
+            lv_group_focus_obj(objects.basic_settings_timezone_button);
             break;
         }
         case TFTView_320x240::eScreenTimeout: {
@@ -6133,6 +6897,11 @@ void TFTView_320x240::handleAddMessage(char *msg)
     uint8_t hopLimit = db.config.lora.hop_limit;
     uint32_t requestId;
     uint32_t channelOrNode = (uintptr_t)activeMsgContainer->user_data;
+    if (channelOrNode < c_max_channels && db.channel[channelOrNode].has_settings &&
+        strcmp(db.channel[channelOrNode].settings.name, "QZSS-DCR") == 0) {
+        ILOG_INFO("QZSS-DCR chat is read-only");
+        return;
+    }
     bool usePkc = false;
 
     auto callback = [this](const ResponseHandler::Request &req, ResponseHandler::EventType evt, int32_t pass) {
@@ -6177,7 +6946,7 @@ void TFTView_320x240::addMessage(lv_obj_t *container, uint32_t msgTime, uint32_t
     appendChatEntry(container, std::move(entry));
 }
 
-lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHistory::Entry &entry)
+lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHistory::Entry &entry, int32_t &maxBubbleWidth)
 {
     // Ensure all dynamically created widgets go to the panel content group
     GroupGuard group_guard(defaultPanelGroup);
@@ -6198,24 +6967,25 @@ lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHisto
     lv_obj_set_style_pad_bottom(hiddenPanel, 0, LV_PART_MAIN);
     hiddenPanel->user_data = reinterpret_cast<void *>(static_cast<uintptr_t>(entry.requestId));
     const char *buf = entry.text.c_str();
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_FONT)
+    const lv_font_t *messageFont = &device_ui_japanese_font;
+#else
+    const lv_font_t *messageFont = &ui_font_montserrat_14;
+#endif
 
     lv_obj_t *textLabel = lv_label_create(hiddenPanel);
     lv_group_add_obj(defaultPanelGroup, textLabel);
-    // calculate expected size of text bubble, to make it look nicer
-#if LV_VERSION_CHECK(9, 5, 0)
-    lv_text_attributes_t attributes = {0};
-    lv_coord_t width = lv_text_get_width(buf, strlen(buf), &ui_font_montserrat_14, &attributes);
-#else
-    lv_coord_t width = lv_text_get_width(buf, strlen(buf), &ui_font_montserrat_14, LV_TEXT_FLAG_NONE);
-#endif
-    lv_obj_set_width(textLabel, entry.sent ? std::max<int32_t>(std::min<int32_t>((int32_t)width + 10, 200) + 10, 50)
-                                           : std::max<int32_t>(std::min<int32_t>((int32_t)width, 160) + 10, 45));
+    if (maxBubbleWidth < 0) {
+        lv_obj_update_layout(hiddenPanel);
+        maxBubbleWidth = lv_obj_get_content_width(hiddenPanel) * 80 / 100;
+    }
     lv_obj_set_height(textLabel, LV_SIZE_CONTENT);
     lv_obj_set_y(textLabel, 0);
     lv_obj_set_align(textLabel, entry.sent ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID);
-    lv_obj_add_flag(textLabel, lv_obj_flag_t(LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE |
-                                             LV_OBJ_FLAG_SCROLL_ON_FOCUS));
-    lv_label_set_text(textLabel, buf);
+    lv_obj_add_flag(textLabel, lv_obj_flag_t(LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS));
+    // Pointer focus can rebuild the chat history while a drag is starting.
+    lv_obj_remove_flag(textLabel, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_label_set_long_mode(textLabel, LV_LABEL_LONG_WRAP);
 
     if (entry.sent) {
         add_style_chat_message_style(textLabel);
@@ -6224,6 +6994,18 @@ lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHisto
         lv_obj_add_event_cb(textLabel, ui_event_chatNodeButton, LV_EVENT_CLICKED,
                             reinterpret_cast<void *>(static_cast<uintptr_t>(entry.node)));
     }
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_FONT)
+    lv_obj_set_style_text_font(textLabel, messageFont, LV_PART_MAIN | LV_STATE_DEFAULT);
+#endif
+    // The thicker focus border takes space from the padding so the text stays in place.
+    lv_obj_set_style_pad_all(textLabel, entry.sent ? 1 : 0, LV_PART_MAIN | LV_STATE_FOCUS_KEY);
+    lv_label_set_text(textLabel, buf);
+
+    const int32_t horizontalSpace =
+        lv_obj_get_style_space_left(textLabel, LV_PART_MAIN) + lv_obj_get_style_space_right(textLabel, LV_PART_MAIN);
+    // With LV_SIZE_CONTENT, LVGL measures wrapping before subtracting padding and borders.
+    if (lv_obj_get_self_width(textLabel) + horizontalSpace >= maxBubbleWidth)
+        lv_obj_set_width(textLabel, maxBubbleWidth);
 
     switch (entry.status) {
     case LogMessage::eHeard:
@@ -6271,6 +7053,26 @@ void TFTView_320x240::evacuateChatFocus(lv_obj_t *target, bool suppressFocusEffe
     }
 }
 
+void TFTView_320x240::placeMessageInputAfterChat(lv_obj_t *container)
+{
+    if (container != activeMsgContainer || !defaultPanelGroup ||
+        lv_obj_get_group(objects.message_input_area) != defaultPanelGroup)
+        return;
+
+    const uint32_t count = lv_group_get_obj_count(defaultPanelGroup);
+    if (!count || lv_group_get_obj_by_index(defaultPanelGroup, count - 1) == objects.message_input_area)
+        return;
+
+    const bool inputFocused = lv_group_get_focused(defaultPanelGroup) == objects.message_input_area;
+    const bool previousSuppress = evacuatingChatFocus;
+    evacuatingChatFocus = true;
+    lv_group_remove_obj(objects.message_input_area);
+    lv_group_add_obj(defaultPanelGroup, objects.message_input_area);
+    if (inputFocused)
+        lv_group_focus_obj(objects.message_input_area);
+    evacuatingChatFocus = previousSuppress;
+}
+
 void TFTView_320x240::appendChatEntry(lv_obj_t *container, ChatHistory::Entry entry)
 {
     auto &history = chatHistories[container];
@@ -6294,7 +7096,10 @@ void TFTView_320x240::appendChatEntry(lv_obj_t *container, ChatHistory::Entry en
         evacuateChatFocus(oldest, !isDefaultPanelGroupActive());
         lv_obj_delete(oldest);
     }
-    auto *newest = createChatBubble(container, history.at(history.last() - 1));
+    int32_t maxBubbleWidth = -1;
+    auto *newest = createChatBubble(container, history.at(history.last() - 1), maxBubbleWidth);
+    placeMessageInputAfterChat(container);
+    lv_obj_update_layout(container);
     lv_obj_scroll_to_view(newest, LV_ANIM_ON);
     history.scrollY = INT32_MAX;
     updatingChat = false;
@@ -6338,8 +7143,9 @@ void TFTView_320x240::renderChat(lv_obj_t *container, bool follow, size_t previo
         evacuateChatFocus(container, !panelGroupActive || focusedIndex >= 0);
     }
     lv_obj_clean(container);
+    int32_t maxBubbleWidth = -1;
     for (size_t index = history.first(); index < history.last(); ++index)
-        createChatBubble(container, history.at(index));
+        createChatBubble(container, history.at(index), maxBubbleWidth);
     lv_obj_update_layout(container);
     if ((follow || scroll == INT32_MAX) && lv_obj_get_child_count(container))
         lv_obj_scroll_to_view(lv_obj_get_child(container, -1), LV_ANIM_OFF);
@@ -6355,6 +7161,7 @@ void TFTView_320x240::renderChat(lv_obj_t *container, bool follow, size_t previo
             }
         }
     }
+    placeMessageInputAfterChat(container);
     history.scrollY =
         history.atLatest() && lv_obj_get_scroll_bottom(container) <= 20 ? INT32_MAX : lv_obj_get_scroll_y(container);
     updatingChat = false;
@@ -6367,16 +7174,53 @@ void TFTView_320x240::shiftChat(lv_obj_t *container, bool older)
         return;
     auto &history = found->second;
     const size_t previousFirst = history.first();
-    const size_t anchor = older ? previousFirst : history.last() - 1;
-    auto *panel = lv_obj_get_child(container, anchor - previousFirst);
-    const int32_t previousY = lv_obj_get_y(panel) - lv_obj_get_scroll_y(container);
+    const size_t previousLast = history.last();
+    auto *anchor = lv_obj_get_child(container, older ? 0 : -1);
+    const int32_t previousY = lv_obj_get_y(anchor) - lv_obj_get_scroll_y(container);
     if (!(older ? history.older() : history.newer()))
         return;
+
     updatingChat = true;
-    renderChat(container, false, previousFirst);
-    updatingChat = true;
-    auto *replacement = lv_obj_get_child(container, anchor - history.first());
-    lv_obj_scroll_to_y(container, lv_obj_get_y(replacement) - previousY, LV_ANIM_OFF);
+    auto *focused = lv_group_get_focused(defaultPanelGroup);
+    const bool panelGroupActive = isDefaultPanelGroupActive();
+    bool restoreFocus = false;
+    if (focused && isInside(focused, container)) {
+        const size_t index = previousFirst + lv_obj_get_index(lv_obj_get_parent(focused));
+        const bool retained = index >= history.first() && index < history.last();
+        restoreFocus = older && retained;
+        if (older || !retained)
+            evacuateChatFocus(container, !panelGroupActive || restoreFocus);
+    }
+
+    int32_t maxBubbleWidth = -1;
+    if (older) {
+        for (size_t index = previousLast; index > history.last(); --index)
+            lv_obj_delete(lv_obj_get_child(container, -1));
+        for (size_t index = history.first(); index < previousFirst; ++index) {
+            auto *bubble = createChatBubble(container, history.at(index), maxBubbleWidth);
+            lv_obj_move_to_index(bubble, index - history.first());
+        }
+        // LVGL adds focus targets at the end, independently of child order.
+        for (size_t index = previousFirst; index < history.last(); ++index) {
+            auto *bubble = lv_obj_get_child(container, index - history.first());
+            lv_group_add_obj(defaultPanelGroup, lv_obj_get_child(bubble, 0));
+        }
+    } else {
+        for (size_t index = previousFirst; index < history.first(); ++index)
+            lv_obj_delete(lv_obj_get_child(container, 0));
+        for (size_t index = previousLast; index < history.last(); ++index)
+            createChatBubble(container, history.at(index), maxBubbleWidth);
+    }
+    placeMessageInputAfterChat(container);
+    lv_obj_update_layout(container);
+    if (restoreFocus) {
+        lv_group_focus_obj(focused);
+        if (!panelGroupActive) {
+            lv_obj_remove_state(focused, static_cast<lv_state_t>(LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY));
+            lv_obj_invalidate(focused);
+        }
+    }
+    lv_obj_scroll_to_y(container, lv_obj_get_y(anchor) - previousY, LV_ANIM_OFF);
     history.scrollY = lv_obj_get_scroll_y(container);
     updatingChat = false;
 }
@@ -6596,27 +7440,27 @@ void TFTView_320x240::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon,
 {
     const NodePosition position{true, lat, lon, alt, sats, precision};
     const NodeMutation mutation = nodeStore.updatePosition(nodeNum, position);
+#if !defined(MESHTASTIC_DEVICE_UI_HIDE_GPS_ALTITUDE)
     int32_t shownAltitude = alt > -10000 && alt < 10000 ? alt : 0;
     const bool metric = db.config.display.units == meshtastic_Config_DisplayConfig_DisplayUnits_METRIC;
     const char *units = metric ? "m" : "ft";
     if (!metric)
         shownAltitude = int32_t(float(shownAltitude) * 3.28084);
+#endif
 
     if (nodeNum == ownNode) {
         char buf[64];
         const int latTotal = static_cast<int>(round(lat * 1e-7 * 3600));
         const int lonTotal = static_cast<int>(round(lon * 1e-7 * 3600));
-        const int latMinutes = abs(latTotal % 3600) / 60;
-        const int lonMinutes = abs(lonTotal % 3600) / 60;
-        const int latSeconds = abs(latTotal % 60);
-        const int lonSeconds = abs(lonTotal % 60);
-        if (sats)
-            sprintf(buf, "%c%02i° %2i'%02i\"   %u sats\n%c%02i° %2i'%02i\"   %d%s", lat > 0 ? 'N' : 'S', abs(latTotal / 3600),
-                    latMinutes, latSeconds, sats, lon > 0 ? 'E' : 'W', abs(lonTotal / 3600), lonMinutes, lonSeconds,
-                    shownAltitude, units);
-        else
-            sprintf(buf, "%c%02i° %2i'%02i\"\n%c%02i° %2i'%02i\"   %d%s", lat > 0 ? 'N' : 'S', abs(latTotal / 3600), latMinutes,
-                    latSeconds, lon > 0 ? 'E' : 'W', abs(lonTotal / 3600), lonMinutes, lonSeconds, shownAltitude, units);
+#if defined(MESHTASTIC_DEVICE_UI_HIDE_GPS_ALTITUDE)
+        std::snprintf(buf, sizeof(buf), "%c%02i° %2i'%02i\" %c%02i° %2i'%02i\"", lat < 0 ? 'S' : 'N', abs(latTotal / 3600),
+                      abs(latTotal % 3600) / 60, abs(latTotal % 60), lon < 0 ? 'W' : 'E', abs(lonTotal / 3600),
+                      abs(lonTotal % 3600) / 60, abs(lonTotal % 60));
+#else
+        std::snprintf(buf, sizeof(buf), "%c%02i° %2i'%02i\" %c%02i° %2i'%02i\" %d%s", lat < 0 ? 'S' : 'N', abs(latTotal / 3600),
+                      abs(latTotal % 3600) / 60, abs(latTotal % 60), lon < 0 ? 'W' : 'E', abs(lonTotal / 3600),
+                      abs(lonTotal % 3600) / 60, abs(lonTotal % 60), shownAltitude, units);
+#endif
         lv_label_set_text(objects.home_location_label, buf);
         if (position.hasCoordinates()) {
             hasPosition = true;
@@ -7342,6 +8186,10 @@ void TFTView_320x240::screenSaving(bool enabled)
             ILOG_DEBUG("showing boot screen");
             setInputGroup(defaultPanelGroup);
             lv_screen_load_anim(objects.boot_screen, LV_SCR_LOAD_ANIM_NONE, 0, 0, false);
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+            if (THIS->state == MeshtasticView::eProgrammingMode && objects.bluetooth_button)
+                lv_group_focus_obj(objects.bluetooth_button);
+#endif
             screenLocked = false;
         }
     }
@@ -7443,6 +8291,7 @@ void TFTView_320x240::updateDeviceConfig(const meshtastic_Config_DeviceConfig &c
     lv_dropdown_get_selected_str(objects.settings_device_role_dropdown, buf1, sizeof(buf1));
     lv_snprintf(buf2, sizeof(buf2), _("Device Role: %s"), buf1);
     lv_label_set_text(objects.basic_settings_role_label, buf2);
+    pagerUpdateTimezoneLabel(cfg.tzdef);
 }
 
 void TFTView_320x240::updatePositionConfig(const meshtastic_Config_PositionConfig &cfg)
@@ -7830,6 +8679,11 @@ void TFTView_320x240::updateExtNotificationModule(const meshtastic_ModuleConfig_
 {
     db.module_config.external_notification = cfg;
     db.module_config.has_external_notification = true;
+    if (!db.uiConfig.alert_enabled && db.module_config.external_notification.alert_message_buzzer) {
+        db.module_config.external_notification.alert_message_buzzer = false;
+        controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{db.module_config.external_notification},
+                               ownNode);
+    }
 
     char buf[32];
     lv_snprintf(buf, sizeof(buf), _("Message Alert: %s"),
@@ -7841,10 +8695,24 @@ void TFTView_320x240::updateExtNotificationModule(const meshtastic_ModuleConfig_
 
 void TFTView_320x240::updateRingtone(const char rtttl[231])
 {
+#if defined(USE_I2S_BUZZER)
+    alertVolume = defaultAlertVolume;
+    if (const char *volumeMarker = std::strstr(rtttl, "~v=")) {
+        char *end = nullptr;
+        const long parsedVolume = std::strtol(volumeMarker + 3, &end, 10);
+        if (end != volumeMarker + 3)
+            alertVolume = static_cast<uint8_t>(std::clamp(parsedVolume, 0L, 100L));
+    }
+#endif
+
     // retrieving ringtone index for dropdown
     uint16_t rtIndex = 0;
+    const char *receivedNotes = std::strchr(rtttl, ':');
+    if (receivedNotes)
+        ++receivedNotes;
     for (int i = 0; i < numRingtones; i++) {
-        if (strncmp(ringtone[i].rtttl, rtttl, 16) == 0) {
+        const char *candidateNotes = std::strchr(ringtone[i].rtttl, ':');
+        if (receivedNotes && candidateNotes && std::strcmp(candidateNotes + 1, receivedNotes) == 0) {
             rtIndex = i;
             break;
         }
@@ -7906,7 +8774,8 @@ lv_obj_t *TFTView_320x240::newMessageContainer(uint32_t from, uint32_t to, uint8
     lv_obj_set_align(container, LV_ALIGN_TOP_MID);
     lv_obj_set_flex_flow(container, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    lv_obj_add_flag(container, LV_OBJ_FLAG_EVENT_BUBBLE);
+    // Inactive chat containers overlap the visible chat and can intercept touch.
+    lv_obj_add_flag(container, lv_obj_flag_t(LV_OBJ_FLAG_EVENT_BUBBLE | LV_OBJ_FLAG_HIDDEN));
     lv_obj_remove_flag(container,
                        lv_obj_flag_t(LV_OBJ_FLAG_PRESS_LOCK | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_GESTURE_BUBBLE |
                                      LV_OBJ_FLAG_SNAPPABLE | LV_OBJ_FLAG_SCROLL_ELASTIC)); /// Flags
@@ -8218,6 +9087,10 @@ void TFTView_320x240::notifyMessagesRestored(void)
 {
     MeshtasticView::notifyMessagesRestored();
     lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+    for (uint8_t ch = 0; ch < c_max_channels; ++ch) {
+        if (db.channel[ch].has_settings && db.channel[ch].role != meshtastic_Channel_Role_DISABLED)
+            newMessageContainer(0, UINT32_MAX, ch);
+    }
     updateActiveChats();
     updateNodesFiltered(true);
 }
@@ -8782,14 +9655,16 @@ void TFTView_320x240::flushNodeListPresentation(void)
 {
     if (nodesChanged || processingFilter) {
         updateNodesFiltered(true);
-        return;
+    } else {
+        std::set<NodeId> refreshIds;
+        refreshIds.swap(nodeListPresentationRefreshIds);
+        for (NodeId id : refreshIds) {
+            refreshVirtualNodePresentation(id);
+        }
     }
 
-    std::set<NodeId> refreshIds;
-    refreshIds.swap(nodeListPresentationRefreshIds);
-    for (NodeId id : refreshIds) {
-        refreshVirtualNodePresentation(id);
-    }
+    if (activePanel == objects.nodes_panel && virtualNodeList)
+        virtualNodeList->refreshQzssRows();
 }
 
 void TFTView_320x240::syncNodeListPresentation(bool forceRebind)
@@ -8911,6 +9786,18 @@ void TFTView_320x240::nodeLongPressed(NodeId id)
     }
 }
 
+void TFTView_320x240::nodeDeleteRequested(NodeId id)
+{
+    if (!id || id == ownNode || !nodeStore.find(id)) {
+        return;
+    }
+    if (currentNode == id) {
+        selectNode(0);
+    }
+    removeNode(id);
+    syncNodeListPresentation(true);
+}
+
 void TFTView_320x240::nodeFocusBoundary(bool forward)
 {
     (void)forward;
@@ -8945,6 +9832,15 @@ bool TFTView_320x240::hasKnownNodeForPacket(uint32_t nodeNum) const
 void TFTView_320x240::setNodeImage(uint32_t nodeNum, eRole role, bool unmessagable, lv_obj_t *img)
 {
     const void *source = &img_node_client_image;
+#if defined(HAS_QZSS_DCR)
+    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
+        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+        NodeListRowPresentation::applyNodeImage(img, nodeNum, &img_home_location_button_image, false, true);
+        lv_obj_set_style_image_recolor(img, lv_color_hex(0x000000), LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_image_recolor_opa(img, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
+        return;
+    }
+#endif
     if (unmessagable) {
         source = &img_unmessagable_image;
     } else {
@@ -9018,9 +9914,15 @@ void TFTView_320x240::updateNodesFiltered(bool reset, bool forceRebind)
  *
  * @param nodeNum
  */
-void TFTView_320x240::updateLastHeard(uint32_t nodeNum)
+void TFTView_320x240::updateLastHeard(uint32_t nodeNum, uint32_t receivedAt)
 {
-    requestNodeListPresentation(nodeStore.updateLastHeard(nodeNum, curtime));
+    const NodeRecord *record = nodeStore.find(nodeNum);
+    uint32_t lastHeard = nodeNum == ownNode ? curtime : receivedAt;
+    if (nodeNum != ownNode && record && record->lastHeard > lastHeard && record->lastHeard <= curtime)
+        lastHeard = record->lastHeard;
+    if (!lastHeard || lastHeard > curtime)
+        return;
+    requestNodeListPresentation(nodeStore.updateLastHeard(nodeNum, lastHeard));
 }
 
 /**

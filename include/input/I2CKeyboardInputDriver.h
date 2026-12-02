@@ -39,6 +39,9 @@ class TDeckKeyboardInputDriver : public I2CKeyboardInputDriver
 {
   public:
     TDeckKeyboardInputDriver(uint8_t address);
+#if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+    static void setJapaneseImeTarget(lv_obj_t *textarea);
+#endif
     void readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data) override;
     virtual ~TDeckKeyboardInputDriver(void) {}
 };
@@ -55,6 +58,7 @@ class TCA8418KeyboardInputDriver : public I2CKeyboardInputDriver
 class TLoraPagerKeyboardInputDriver : public TCA8418KeyboardInputDriver
 {
   public:
+    static void setJapaneseImeTarget(lv_obj_t *textarea);
     TLoraPagerKeyboardInputDriver(uint8_t address);
     void init(void) override;
     void readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data) override;

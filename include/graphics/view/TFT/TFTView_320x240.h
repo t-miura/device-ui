@@ -136,6 +136,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
         eChannel,
         eWifi,
         eLanguage,
+        eTimezone,
         eScreenTimeout,
         eScreenLock,
         eScreenBrightness,
@@ -241,7 +242,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     // apply filter and count number of filtered nodes
     virtual void updateNodesFiltered(bool reset, bool forceRebind = false);
     // set last heard to now, update nodes online
-    virtual void updateLastHeard(uint32_t nodeNum);
+    virtual void updateLastHeard(uint32_t nodeNum, uint32_t receivedAt = 0);
     // update last heard value on all node panels
     virtual void updateAllLastHeard(void);
     // update image and unread messages on home screen
@@ -335,6 +336,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     bool refreshVirtualNodePresentation(NodeId id);
     void nodeClicked(NodeId id) override;
     void nodeLongPressed(NodeId id) override;
+    void nodeDeleteRequested(NodeId id) override;
     void nodeFocusBoundary(bool forward) override;
     void nodePositionClicked(NodeId id) override;
     void updateGroupChannel(uint8_t chId);
@@ -382,13 +384,14 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     void eraseChat(uint32_t channelOrNode);
     void clearChatHistory(void);
     void appendChatEntry(lv_obj_t *container, ChatHistory::Entry entry);
-    lv_obj_t *createChatBubble(lv_obj_t *container, const ChatHistory::Entry &entry);
+    lv_obj_t *createChatBubble(lv_obj_t *container, const ChatHistory::Entry &entry, int32_t &maxBubbleWidth);
     void renderChat(lv_obj_t *container, bool follow = false, size_t previousFirst = SIZE_MAX);
     void updateChatStatus(uint32_t channelOrNode, uint32_t requestId, LogMessage::MsgStatus status);
     void textMessageStatus(uint32_t requestId, LogMessage::MsgStatus status) override;
     void hideChat(lv_obj_t *container);
     bool isDefaultPanelGroupActive(void) const;
     void evacuateChatFocus(lv_obj_t *target, bool suppressFocusEffects);
+    void placeMessageInputAfterChat(lv_obj_t *container);
     void shiftChat(lv_obj_t *container, bool older);
     static void ui_event_chat_history(lv_event_t *event);
     void showLoRaFrequency(const meshtastic_Config_LoRaConfig &cfg);
@@ -458,6 +461,8 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     static void ui_event_Keyboard(lv_event_t *e);
 
     static void ui_event_message_ready(lv_event_t *e);
+    static void ui_event_japanese_input(lv_event_t *e);
+    size_t chatMessageByteLimit() const;
     static void ui_event_quick_chat_button(lv_event_t *e);
     static void ui_event_textarea_edit_mode(lv_event_t *e);
 
@@ -467,6 +472,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     static void ui_event_preset_button(lv_event_t *e);
     static void ui_event_wifi_button(lv_event_t *e);
     static void ui_event_language_button(lv_event_t *e);
+    static void ui_event_timezone_button(lv_event_t *e);
     static void ui_event_channel_button(lv_event_t *e);
     static void ui_event_brightness_button(lv_event_t *e);
     static void ui_event_theme_button(lv_event_t *e);
@@ -547,6 +553,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     lv_obj_t *activeMsgContainer = nullptr;
     std::unordered_map<lv_obj_t *, ChatHistory> chatHistories;
     bool updatingChat = false;
+    bool defaultPanelGroupWrapBeforeChat = true;
     bool evacuatingChatFocus = false;
     bool blankedFromLockScreen = false;
     bool pendingFocusRestoreOnMainLoad = false;
