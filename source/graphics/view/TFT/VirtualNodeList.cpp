@@ -305,6 +305,7 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_style_max_height(row.btn, 132, LV_PART_MAIN);
         lv_obj_set_style_min_height(row.btn, 50, LV_PART_MAIN);
         lv_obj_add_flag(row.btn, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLL_ON_FOCUS | LV_OBJ_FLAG_EVENT_BUBBLE));
+        lv_obj_remove_flag(row.btn, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_event_cb(row.btn, rowClickCallback, LV_EVENT_ALL, this);
 
         row.lblLong = lv_label_create(row.panel);
@@ -1397,14 +1398,14 @@ void VirtualNodeList::rowClickCallback(lv_event_t *e)
     } else if (code == LV_EVENT_CLICKED) {
         const NodeId id = row->pressedId ? row->pressedId : row->boundId;
         row->pressedId = 0;
+        if (row->suppressArmClick) {
+            row->suppressArmClick = false;
+            return;
+        }
         if (row->deleteArmed) {
-            if (row->suppressArmClick) {
-                row->suppressArmClick = false;
-                return;
-            }
             row->deleteArmed = false;
             setHidden(row->lblDelete, true);
-            if (id != 0 && id == row->boundId) {
+            if (id != 0 && id == row->boundId && self->actionSink.nodeCanDelete(id)) {
                 self->actionSink.nodeDeleteRequested(id);
             }
             return;
@@ -1415,10 +1416,51 @@ void VirtualNodeList::rowClickCallback(lv_event_t *e)
     } else if (code == LV_EVENT_LONG_PRESSED) {
         const NodeId id = row->pressedId ? row->pressedId : row->boundId;
         row->pressedId = 0;
-        if (id != 0 && id != self->renderContext.ownNode) {
-            row->deleteArmed = true;
-            row->suppressArmClick = true;
-            setHidden(row->lblDelete, false);
+        row->deleteArmed = false;
+        setHidden(row->lblDelete, true);
+        row->suppressArmClick = true;
+        if (lv_indev_t *indev = lv_indev_active()) {
+            lv_indev_wait_release(indev);
+        }
+        if (id != 0) {
+            self->actionSink.nodeLongPressed(id);
+        }
+    } else if (code == LV_EVENT_KEY) {
+        const uint32_t key = lv_event_get_key(e);
+        const NodeId id = row->boundId;
+        if (id == 0) {
+            return;
+        }
+        if (key == 'm' || key == 'M') {
+            row->deleteArmed = false;
+            row->suppressArmClick = false;
+            setHidden(row->lblDelete, true);
+            self->actionSink.nodeLongPressed(id);
+            lv_event_stop_processing(e);
+        } else if (key == 'p' || key == 'P') {
+            row->deleteArmed = false;
+            row->suppressArmClick = false;
+            setHidden(row->lblDelete, true);
+            self->actionSink.nodePositionClicked(id);
+            lv_event_stop_processing(e);
+        } else if (key == 'x' || key == 'X' || key == LV_KEY_DEL) {
+            if (self->actionSink.nodeCanDelete(id)) {
+                if (!row->deleteArmed) {
+                    row->deleteArmed = true;
+                    row->suppressArmClick = false;
+                    setHidden(row->lblDelete, false);
+                } else {
+                    row->deleteArmed = false;
+                    row->suppressArmClick = false;
+                    setHidden(row->lblDelete, true);
+                    self->actionSink.nodeDeleteRequested(id);
+                }
+                lv_event_stop_processing(e);
+            }
+        } else if (row->deleteArmed) {
+            row->deleteArmed = false;
+            row->suppressArmClick = false;
+            setHidden(row->lblDelete, true);
         }
     } else if (code == LV_EVENT_DEFOCUSED || code == LV_EVENT_LEAVE) {
         row->deleteArmed = false;

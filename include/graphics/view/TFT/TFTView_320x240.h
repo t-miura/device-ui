@@ -307,8 +307,11 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     lv_obj_t *activeSettingsPanel(void) const;
     void setPanelInputContext(void);
     void previewMainButton(lv_obj_t *button);
+    lv_obj_t *firstVisibleMapControl(void) const;
     void setMapInputState(input_policy::FocusSemantic semantic);
     void showMapControls(bool show);
+    void saveMapHomePosition(void);
+    bool handleMapKey(lv_event_t *e, uint32_t c);
     void showKeyboard(lv_obj_t *textArea);
     void hideKeyboard(lv_obj_t *panel);
     // abort a running slide animation and restore panel/keyboard position at once
@@ -337,6 +340,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     void nodeClicked(NodeId id) override;
     void nodeLongPressed(NodeId id) override;
     void nodeDeleteRequested(NodeId id) override;
+    bool nodeCanDelete(NodeId id) const override;
     void nodeFocusBoundary(bool forward) override;
     void nodePositionClicked(NodeId id) override;
     void updateGroupChannel(uint8_t chId);
@@ -395,6 +399,7 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     void shiftChat(lv_obj_t *container, bool older);
     static void ui_event_chat_history(lv_event_t *event);
     void showLoRaFrequency(const meshtastic_Config_LoRaConfig &cfg);
+    void ensureBuzzerModeEnabled(void);
     void setBellText(bool banner, bool sound);
     void setChannelName(const meshtastic_Channel &ch);
     void syncOwnNodeUser(const meshtastic_User &cfg);

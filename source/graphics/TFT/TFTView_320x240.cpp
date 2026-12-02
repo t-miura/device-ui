@@ -70,10 +70,16 @@ extern void pagerSetActiveMenuButton(lv_obj_t *button);
 #include <time.h>
 
 #if defined(USE_I2S_BUZZER)
-static constexpr uint8_t defaultAlertVolume = 20;
+static constexpr uint8_t defaultAlertVolume = 60;
 static uint8_t alertVolume = defaultAlertVolume;
 static lv_obj_t *alertVolumeSlider = nullptr;
 static lv_obj_t *alertVolumeLabel = nullptr;
+#endif
+#if defined(HAS_DRV2605)
+static lv_obj_t *alertVibraLabel = nullptr;
+static lv_obj_t *alertVibraSwitch = nullptr;
+#endif
+#if defined(USE_I2S_BUZZER)
 
 static void updateAlertVolumeLabel(lv_obj_t *label, int volume)
 {
@@ -1079,7 +1085,7 @@ void TFTView_320x240::setPanelInputContext(void)
     if (activePanel == objects.map_panel) {
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Map);
     } else if (activePanel == objects.settings_about_panel || activePanel == objects.tools_statistics_panel ||
-               activePanel == objects.tools_packet_log_panel) {
+               activePanel == objects.tools_packet_log_panel || activePanel == objects.node_details_panel) {
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Scrollable);
     } else if (activePanel == objects.settings_screen_lock_panel) {
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::ButtonMatrix);
@@ -1572,6 +1578,24 @@ void TFTView_320x240::apply_hotfix(void)
     lv_obj_set_width(objects.settings_modify_channel_psk_textarea, LV_PCT(82));
     lv_obj_set_width(objects.setup_user_long_textarea, LV_PCT(80));
 #endif
+    // Prevent LV_INDEV_TYPE_ENCODER (wheel / trackball) from entering edit mode on non-scrolling buttons.
+    {
+        auto stripButtonScrollable = [](lv_obj_t *obj, void *) -> lv_obj_tree_walk_res_t {
+            if (obj && (lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_imagebutton_class)))
+                lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+            return LV_OBJ_TREE_WALK_NEXT;
+        };
+        lv_obj_t *buttonScreens[] = {objects.main_screen, objects.boot_screen, objects.blank_screen, objects.lock_screen};
+        for (lv_obj_t *screen : buttonScreens) {
+            if (screen)
+                lv_obj_tree_walk(screen, stripButtonScrollable, nullptr);
+        }
+    }
+    if (defaultPanelGroup) {
+        lv_group_remove_obj(objects.home_signal_button);
+        lv_group_remove_obj(objects.home_bluetooth_button);
+        lv_group_remove_obj(objects.home_ethernet_button);
+    }
     // lv_imagebutton widgets are not group-default in LVGL, so add map controls explicitly.
     if (lv_group_t *group = lv_group_get_default()) {
         lv_group_add_obj(group, objects.nav_button);
@@ -1718,12 +1742,27 @@ void TFTView_320x240::apply_hotfix(void)
     }
 
     lv_obj_move_foreground(objects.keyboard);
-#if LV_USE_GESTURE_RECOGNITION
-    // let map gestures started on a node image reach ui_screen_event_cb on the main screen
+    // Keep keyboard/back key events bubbling up through map buttons and boot reboot dialog on all devices.
     lv_obj_add_flag(objects.map_panel, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.raw_map_panel, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.home_location_image, LV_OBJ_FLAG_EVENT_BUBBLE);
-#endif
+    lv_obj_add_flag(objects.navigation_panel, LV_OBJ_FLAG_EVENT_BUBBLE);
+    for (lv_obj_t *button :
+         {objects.gps_lock_button, objects.zoom_in_button, objects.zoom_out_button, objects.arrow_up_button,
+          objects.arrow_left_button, objects.nav_button, objects.arrow_right_button, objects.arrow_down_button}) {
+        if (button)
+            lv_obj_add_flag(button, LV_OBJ_FLAG_EVENT_BUBBLE);
+    }
+    if (objects.settings_reboot_panel)
+        lv_obj_add_flag(objects.settings_reboot_panel, LV_OBJ_FLAG_EVENT_BUBBLE);
+    if (objects.obj2)
+        lv_obj_add_flag(objects.obj2, LV_OBJ_FLAG_EVENT_BUBBLE);
+    if (objects.obj2__ok_cancel_panel_w)
+        lv_obj_add_flag(objects.obj2__ok_cancel_panel_w, LV_OBJ_FLAG_EVENT_BUBBLE);
+    if (objects.obj2__ok_button_w)
+        lv_obj_add_flag(objects.obj2__ok_button_w, LV_OBJ_FLAG_EVENT_BUBBLE);
+    if (objects.obj2__cancel_button_w)
+        lv_obj_add_flag(objects.obj2__cancel_button_w, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_flag(objects.detector_radar_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(objects.detected_node_button, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(objects.detector_start_label, _("Start"));
@@ -1771,13 +1810,17 @@ void TFTView_320x240::apply_hotfix(void)
     lv_obj_add_event_cb(objects.tab_page_highlight, ui_event_tab_page, LV_EVENT_KEY, NULL);
     DropdownKeyNavigation::attach(objects.main_screen);
     DiacriticRotation::attach(objects.main_screen);
-    // add key navigation for about panel
+    // add key navigation for scrollable detail/info panels
     lv_group_add_obj(defaultPanelGroup, objects.settings_about_panel);
     lv_group_add_obj(defaultPanelGroup, objects.tools_statistics_panel);
     lv_group_add_obj(defaultPanelGroup, objects.tools_packet_log_panel);
+    if (objects.node_details_panel)
+        lv_group_add_obj(defaultPanelGroup, objects.node_details_panel);
     lv_obj_add_event_cb(objects.settings_about_panel, ui_event_scroll_panel, LV_EVENT_KEY, NULL);
     lv_obj_add_event_cb(objects.tools_statistics_panel, ui_event_scroll_panel, LV_EVENT_KEY, NULL);
     lv_obj_add_event_cb(objects.tools_packet_log_panel, ui_event_scroll_panel, LV_EVENT_KEY, NULL);
+    if (objects.node_details_panel)
+        lv_obj_add_event_cb(objects.node_details_panel, ui_event_scroll_panel, LV_EVENT_KEY, NULL);
 
     // add event callback to to apply custom drawing for statistics table
     lv_obj_add_event_cb(objects.statistics_table, ui_event_statistics_table, LV_EVENT_DRAW_TASK_ADDED, NULL);
@@ -1855,8 +1898,14 @@ void TFTView_320x240::apply_hotfix(void)
 void TFTView_320x240::updateTheme(void)
 {
     Themes::initStyles();
+    const bool bellActive =
+        db.uiConfig.banner_enabled || db.uiConfig.alert_enabled
+#if defined(HAS_DRV2605)
+        || (db.module_config.has_external_notification && db.module_config.external_notification.alert_message_vibra)
+#endif
+        ;
     Themes::recolorButton(objects.home_lora_button, db.config.lora.tx_enabled);
-    Themes::recolorButton(objects.home_bell_button, db.uiConfig.banner_enabled || db.uiConfig.alert_enabled);
+    Themes::recolorButton(objects.home_bell_button, bellActive);
     Themes::recolorButton(objects.home_location_button,
                           db.config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED);
     Themes::recolorButton(objects.home_wlan_button, db.config.network.wifi_enabled);
@@ -1864,7 +1913,7 @@ void TFTView_320x240::updateTheme(void)
     Themes::recolorButton(objects.home_sd_card_button, cardDetected);
     Themes::recolorButton(objects.home_memory_button, (bool)objects.home_memory_button->user_data);
     Themes::recolorText(objects.home_lora_label, db.config.lora.tx_enabled);
-    Themes::recolorText(objects.home_bell_label, db.uiConfig.banner_enabled || db.uiConfig.alert_enabled);
+    Themes::recolorText(objects.home_bell_label, bellActive);
     Themes::recolorText(objects.home_location_label,
                         db.config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED);
     Themes::recolorText(objects.home_wlan_label, db.config.network.wifi_enabled);
@@ -1965,7 +2014,7 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.home_wlan_button, this->ui_event_WLANButton, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(objects.home_mqtt_button, this->ui_event_MQTTButton, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.home_transfer_button, this->ui_event_home_transfer_button, LV_EVENT_LONG_PRESSED, NULL);
-    lv_obj_add_event_cb(objects.home_sd_card_button, this->ui_event_SDCardButton, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(objects.home_sd_card_button, this->ui_event_SDCardButton, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.home_memory_button, this->ui_event_MemoryButton, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.home_qr_button, this->ui_event_QrButton, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(objects.home_cancel_qr_button, this->ui_event_CancelQrButton, LV_EVENT_CLICKED, NULL);
@@ -2353,6 +2402,8 @@ void TFTView_320x240::ui_event_NodesButton(lv_event_t *e)
             filterNeedsUpdate = false;
         }
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         filterNeedsUpdate = true;
         ignoreClicked = true;
         THIS->ui_set_active(objects.nodes_button, objects.node_options_panel, objects.top_node_options_panel);
@@ -2398,6 +2449,8 @@ void TFTView_320x240::ui_event_ChannelButton(lv_event_t *e)
             }
         }
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         // toggle mute channel
         uint8_t ch = (uint8_t)(uintptr_t)e->user_data;
         bool mute = THIS->db.channel[ch].settings.module_settings.is_muted;
@@ -2450,6 +2503,36 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
         }
 
         if (c == LV_KEY_ESC || c == LV_KEY_BACKSPACE) {
+            if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
+                lv_event_stop_processing(e);
+                return;
+            }
+            if (objects.msg_restore_panel && !lv_obj_has_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+                lv_event_stop_processing(e);
+                return;
+            }
+            if (objects.home_show_qr_panel && !lv_obj_has_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
+                objects.home_cancel_qr_button) {
+                lv_obj_send_event(objects.home_cancel_qr_button, LV_EVENT_CLICKED, nullptr);
+                lv_event_stop_processing(e);
+                return;
+            }
+            if (objects.settings_modify_channel_qr_panel &&
+                !lv_obj_has_flag(objects.settings_modify_channel_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
+                objects.settings_modify_channel_qr_button) {
+                lv_obj_send_event(objects.settings_modify_channel_qr_button, LV_EVENT_CLICKED, nullptr);
+                lv_event_stop_processing(e);
+                return;
+            }
+            if (THIS->activePanel == objects.messages_panel && objects.quick_chat_tab_view &&
+                !lv_obj_has_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN)) {
+                lv_obj_add_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN);
+                THIS->focusGroupObject(THIS->defaultPanelGroup, objects.message_input_area);
+                lv_event_stop_processing(e);
+                return;
+            }
             // leave reboot screen
             if (THIS->activeSettings == eReboot) {
                 lv_obj_send_event(objects.cancel_reboot_button, LV_EVENT_CLICKED, nullptr);
@@ -2463,10 +2546,32 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
             }
         }
 
+        if (THIS->handleMapKey(e, c)) {
+            lv_event_stop_processing(e);
+            return;
+        }
+
         if ((c == LV_KEY_LEFT || c == LV_KEY_BACKSPACE) &&
             (THIS->activeSettings != eNone || THIS->activePanel == objects.node_options_panel ||
              !lv_obj_has_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN))) {
             // we're in a settings/options/osd dialog
+            return;
+        }
+
+        if ((c == LV_KEY_ESC || c == LV_KEY_LEFT || c == LV_KEY_BACKSPACE) && THIS->activePanel == objects.nodes_panel &&
+            (THIS->chooseNodeSignalScanner || THIS->chooseNodeTraceRoute)) {
+            const bool returnScanner = THIS->chooseNodeSignalScanner;
+            THIS->chooseNodeSignalScanner = false;
+            THIS->chooseNodeTraceRoute = false;
+            if (returnScanner) {
+                lv_dropdown_set_selected(objects.nodes_filter_hops_dropdown, THIS->selectedHops);
+                THIS->updateNodesFiltered(true);
+                THIS->updateNodesStatus();
+                ui_event_signal_scanner(nullptr);
+            } else {
+                ui_event_trace_route(nullptr);
+            }
+            lv_event_stop_processing(e);
             return;
         }
 
@@ -2529,7 +2634,10 @@ void TFTView_320x240::ui_event_screen_focus_policy(lv_event_t *e)
         THIS->setInputGroup(groups.mainButtons);
         lv_buttonmatrix_set_selected_button(objects.screen_lock_button_matrix, 0);
         lv_group_focus_obj(objects.screen_lock_button_matrix);
+        lv_group_set_editing(groups.mainButtons, true);
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::ButtonMatrix);
+    } else if (groups.mainButtons) {
+        lv_group_set_editing(groups.mainButtons, false);
     }
 }
 
@@ -2663,6 +2771,158 @@ void TFTView_320x240::showMapControls(bool show)
         lv_obj_add_flag(objects.zoom_slider, LV_OBJ_FLAG_HIDDEN);
 }
 
+lv_obj_t *TFTView_320x240::firstVisibleMapControl(void) const
+{
+    if (objects.gps_lock_button && !lv_obj_has_flag(objects.gps_lock_button, LV_OBJ_FLAG_HIDDEN))
+        return objects.gps_lock_button;
+    if (objects.zoom_in_button && !lv_obj_has_flag(objects.zoom_in_button, LV_OBJ_FLAG_HIDDEN))
+        return objects.zoom_in_button;
+    return objects.nav_button;
+}
+
+void TFTView_320x240::saveMapHomePosition(void)
+{
+    if (!map)
+        return;
+
+    float lat, lon;
+    map->setHomePosition();
+    map->getHomeLocation(lat, lon);
+
+    int32_t ilat = lat * 1e7f;
+    int32_t ilon = lon * 1e7f;
+    db.uiConfig.has_map_data = true;
+    db.uiConfig.map_data.has_home = true;
+    db.uiConfig.map_data.home.latitude = ilat;
+    db.uiConfig.map_data.home.longitude = ilon;
+    db.uiConfig.map_data.home.zoom = MapTileSettings::getZoomLevel();
+    controller->storeUIConfig(db.uiConfig);
+
+    meshtastic_Config_PositionConfig &position = db.config.position;
+    if (position.fixed_position) {
+        updatePosition(ownNode, ilat, ilon, 0, 0, 0);
+        if (position.gps_mode != meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
+            // grey out text to indicate it's a fixed position vs. actual GPS position
+            Themes::recolorText(objects.home_location_label, false);
+            controller->sendConfig(meshtastic_Position{.latitude_i = ilat,
+                                                       .longitude_i = ilon,
+                                                       .time = uint32_t(VALID_TIME(actTime) ? actTime : 0),
+                                                       .location_source = meshtastic_Position_LocSource_LOC_MANUAL});
+        }
+    }
+}
+
+bool TFTView_320x240::handleMapKey(lv_event_t *e, uint32_t c)
+{
+    (void)e;
+    if (activePanel != objects.map_panel || activeSettings != eNone || !map)
+        return false;
+    if (objects.map_osd_panel && !lv_obj_has_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN))
+        return false;
+
+    struct MapCenterHoldState {
+        lv_timer_t *timer = nullptr;
+        lv_indev_t *indev = nullptr;
+        uint32_t startMs = 0;
+        bool longFired = false;
+        bool active = false;
+    };
+    static MapCenterHoldState centerHold;
+
+    auto cancelCenterHold = []() {
+        if (centerHold.timer)
+            lv_timer_delete(centerHold.timer);
+        centerHold = {};
+    };
+
+    switch (c) {
+    case 'w':
+    case 'W':
+        lv_obj_send_event(objects.arrow_up_button, LV_EVENT_CLICKED, nullptr);
+        return true;
+    case 's':
+    case 'S':
+        lv_obj_send_event(objects.arrow_down_button, LV_EVENT_CLICKED, nullptr);
+        return true;
+    case 'a':
+    case 'A':
+        lv_obj_send_event(objects.arrow_left_button, LV_EVENT_CLICKED, nullptr);
+        return true;
+    case 'd':
+    case 'D':
+        lv_obj_send_event(objects.arrow_right_button, LV_EVENT_CLICKED, nullptr);
+        return true;
+    case 'r':
+    case 'R':
+    case '+':
+        lv_obj_send_event(objects.zoom_in_button, LV_EVENT_CLICKED, nullptr);
+        return true;
+    case 'f':
+    case 'F':
+    case '-':
+        lv_obj_send_event(objects.zoom_out_button, LV_EVENT_CLICKED, nullptr);
+        return true;
+    case 'C':
+        cancelCenterHold();
+        saveMapHomePosition();
+        return true;
+    case 'c': {
+        lv_indev_t *activeIndev = lv_indev_active();
+        if (!activeIndev || lv_indev_get_type(activeIndev) != LV_INDEV_TYPE_KEYPAD) {
+            map->moveHome();
+            return true;
+        }
+        if (centerHold.active) {
+            if (!centerHold.longFired && lv_tick_diff(lv_tick_get(), centerHold.startMs) >= 400) {
+                centerHold.longFired = true;
+                saveMapHomePosition();
+            }
+            return true;
+        }
+        centerHold.active = true;
+        centerHold.longFired = false;
+        centerHold.indev = activeIndev;
+        centerHold.startMs = lv_tick_get();
+        centerHold.timer = lv_timer_create(
+            [](lv_timer_t *) {
+                if (!THIS || THIS->activePanel != objects.map_panel || !THIS->map) {
+                    if (centerHold.timer)
+                        lv_timer_delete(centerHold.timer);
+                    centerHold = {};
+                    return;
+                }
+                const bool pressed = centerHold.indev && lv_indev_get_state(centerHold.indev) == LV_INDEV_STATE_PRESSED;
+                if (pressed) {
+                    if (!centerHold.longFired && lv_tick_diff(lv_tick_get(), centerHold.startMs) >= 400) {
+                        centerHold.longFired = true;
+                        THIS->saveMapHomePosition();
+                    }
+                    return;
+                }
+                const bool shouldCenter = !centerHold.longFired;
+                if (centerHold.timer)
+                    lv_timer_delete(centerHold.timer);
+                centerHold = {};
+                if (shouldCenter)
+                    THIS->map->moveHome();
+            },
+            25, nullptr);
+        return true;
+    }
+    case 'g':
+    case 'G':
+        if (db.config.position.gps_mode != meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT && objects.gps_lock_button &&
+            !lv_obj_has_flag(objects.gps_lock_button, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_set_state(objects.gps_lock_button, LV_STATE_CHECKED,
+                             !lv_obj_has_state(objects.gps_lock_button, LV_STATE_CHECKED));
+            lv_obj_send_event(objects.gps_lock_button, LV_EVENT_CLICKED, nullptr);
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
 void TFTView_320x240::ui_event_MapPanel(lv_event_t *e)
 {
     using input_policy::FocusSemantic;
@@ -2673,14 +2933,26 @@ void TFTView_320x240::ui_event_MapPanel(lv_event_t *e)
             return;
 
         uint32_t c = *(const uint32_t *)param;
+        if (THIS->handleMapKey(e, c)) {
+            lv_event_stop_processing(e);
+            return;
+        }
 
         const auto context = input_policy::InputContextState::instance().getSnapshot();
         if (context.focusSemantic == FocusSemantic::MapControls) {
             // the focused map button handles ENTER itself
-            if (c == LV_KEY_ESC || c == LV_KEY_LEFT) {
-                THIS->setMapInputState(FocusSemantic::Map);
+            if (c == LV_KEY_ESC || (!THIS->displaydriver->hasTouch() && (c == LV_KEY_BACKSPACE || c == LV_KEY_LEFT))) {
+                if (!THIS->displaydriver->hasTouch()) {
+                    input_policy::InputContextState::instance().setFocusSemantic(FocusSemantic::Unknown);
+                    THIS->setInputGroup(groups.mainButtons);
+                    THIS->focusGroupObject(groups.mainButtons, objects.map_button);
+                } else {
+                    THIS->setMapInputState(FocusSemantic::Map);
+                }
                 lv_event_stop_processing(e);
-            } else if (c == LV_KEY_RIGHT) {
+            } else if (c == LV_KEY_LEFT || c == LV_KEY_RIGHT) {
+                if (c == LV_KEY_LEFT)
+                    THIS->setMapInputState(FocusSemantic::Map);
                 lv_event_stop_processing(e);
             }
             return;
@@ -2785,11 +3057,12 @@ void TFTView_320x240::ui_event_MapButton(lv_event_t *e)
             if (THIS->activePanel != objects.map_panel) {
                 THIS->ui_set_active(objects.map_button, objects.map_panel, objects.top_map_panel);
                 THIS->loadMap();
+            } else {
+                THIS->setInputGroup(THIS->defaultPanelGroup);
             }
             THIS->setMapInputState(input_policy::FocusSemantic::MapControls);
             lv_obj_add_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN);
-            if (lv_group_t *group = lv_group_get_default())
-                lv_group_focus_obj(objects.gps_lock_button);
+            THIS->focusGroupObject(THIS->defaultPanelGroup, THIS->firstVisibleMapControl());
             return;
         }
 #endif
@@ -2807,10 +3080,16 @@ void TFTView_320x240::ui_event_MapButton(lv_event_t *e)
         }
         lv_obj_add_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN);
     } else if (event_code == LV_EVENT_LONG_PRESSED && THIS->activeSettings == eNone) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
+        if (THIS->activePanel != objects.map_panel) {
+            THIS->ui_set_active(objects.map_button, objects.map_panel, objects.top_map_panel);
+            THIS->loadMap();
+        }
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Unknown);
         lv_obj_remove_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN);
         THIS->setInputGroup(THIS->defaultPanelGroup);
-        lv_group_focus_obj(objects.map_brightness_slider);
+        THIS->focusGroupObject(THIS->defaultPanelGroup, objects.map_brightness_slider);
         ignoreClicked = true;
     }
 }
@@ -2833,11 +3112,15 @@ void TFTView_320x240::ui_event_SettingsButton(lv_event_t *e)
             THIS->ui_set_active(objects.settings_button, objects.controller_panel, objects.top_settings_panel);
         }
     } else if (event_code == LV_EVENT_LONG_PRESSED && !advancedMode && THIS->activeSettings == eNone) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         ILOG_DEBUG("screen locked");
         screenLocked = true;
         screenUnlockRequest = false;
         ignoreClicked = true;
     } else if (event_code == LV_EVENT_LONG_PRESSED && advancedMode && THIS->activeSettings == eNone) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         advancedMode = !advancedMode;
         THIS->ui_set_active(objects.settings_button, ui_AdvancedSettingsPanel, objects.top_advanced_settings_panel);
     }
@@ -2855,11 +3138,27 @@ void TFTView_320x240::ui_event_ChatButton(lv_event_t *e)
     if (event_code == LV_EVENT_PRESSED) {
         ignoreClicked = false;
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         ignoreClicked = true;
         lv_obj_remove_flag(delBtn, LV_OBJ_FLAG_HIDDEN);
     } else if ((event_code == LV_EVENT_DEFOCUSED || event_code == LV_EVENT_LEAVE)) {
         lv_obj_add_flag(delBtn, LV_OBJ_FLAG_HIDDEN);
         ignoreClicked = false;
+    } else if (event_code == LV_EVENT_KEY) {
+        const uint32_t key = lv_event_get_key(e);
+        if (key == 'x' || key == 'X' || key == LV_KEY_DEL) {
+            if (lv_obj_has_flag(delBtn, LV_OBJ_FLAG_HIDDEN)) {
+                ignoreClicked = false;
+                lv_obj_remove_flag(delBtn, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_send_event(delBtn, LV_EVENT_CLICKED, nullptr);
+            }
+            lv_event_stop_processing(e);
+        } else if (!lv_obj_has_flag(delBtn, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(delBtn, LV_OBJ_FLAG_HIDDEN);
+            ignoreClicked = false;
+        }
     } else if (event_code == LV_EVENT_CLICKED) {
         if (ignoreClicked) { // prevent the long-press release from selecting the chat
             ignoreClicked = false;
@@ -2975,6 +3274,8 @@ void TFTView_320x240::ui_event_OnlineNodesButton(lv_event_t *e)
         THIS->ui_set_active(objects.nodes_button, objects.nodes_panel, objects.top_nodes_panel);
         THIS->updateNodesFiltered(true);
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         // reset all filters
         lv_obj_set_state(objects.nodes_filter_unknown_switch, LV_STATE_CHECKED, false);
         lv_obj_set_state(objects.nodes_filter_offline_switch, LV_STATE_CHECKED, false);
@@ -3005,6 +3306,8 @@ void TFTView_320x240::ui_event_LoRaButton(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_LONG_PRESSED && THIS->db.config.has_lora) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         // toggle lora tx on/off
         meshtastic_Config_LoRaConfig &lora = THIS->db.config.lora;
         lora.tx_enabled = !lora.tx_enabled;
@@ -3013,12 +3316,26 @@ void TFTView_320x240::ui_event_LoRaButton(lv_event_t *e)
     }
 }
 
+void TFTView_320x240::ensureBuzzerModeEnabled(void)
+{
+    if (!db.config.has_device)
+        return;
+    auto &device = db.config.device;
+    if (device.buzzer_mode == meshtastic_Config_DeviceConfig_BuzzerMode_DISABLED ||
+        device.buzzer_mode == meshtastic_Config_DeviceConfig_BuzzerMode_SYSTEM_ONLY) {
+        device.buzzer_mode = meshtastic_Config_DeviceConfig_BuzzerMode_ALL_ENABLED;
+        controller->sendConfig(meshtastic_Config_DeviceConfig{device}, ownNode);
+    }
+}
+
 void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
 {
     static bool ignoreClicked = false;
-    auto applyBellState = []() {
+    auto applyBellState = [](bool vibraEnabled) {
         if (THIS->db.uiConfig.ring_tone_id == 0)
             THIS->db.uiConfig.ring_tone_id = 1;
+        if (THIS->db.uiConfig.alert_enabled)
+            THIS->ensureBuzzerModeEnabled();
 #if defined(USE_I2S_BUZZER)
         sendAlertRingtone(THIS->controller, static_cast<uint8_t>(THIS->db.uiConfig.ring_tone_id), THIS->ownNode);
 #else
@@ -3027,10 +3344,24 @@ void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
 #endif
         if (THIS->db.module_config.has_external_notification) {
             auto &notification = THIS->db.module_config.external_notification;
-            if (notification.alert_message_buzzer != THIS->db.uiConfig.alert_enabled) {
-                notification.alert_message_buzzer = THIS->db.uiConfig.alert_enabled;
+            const auto prev = notification;
+            if (THIS->db.uiConfig.alert_enabled || vibraEnabled)
+                notification.enabled = true;
+            if (!notification.output_ms)
+                notification.output_ms = 1000;
+            notification.alert_message_buzzer = THIS->db.uiConfig.alert_enabled;
+#if defined(USE_I2S_BUZZER)
+            if (notification.alert_message_buzzer)
+                notification.use_i2s_as_buzzer = true;
+#endif
+#if defined(HAS_DRV2605)
+            notification.alert_message_vibra = vibraEnabled;
+            notification.alert_bell_vibra = vibraEnabled;
+#else
+            (void)vibraEnabled;
+#endif
+            if (std::memcmp(&prev, &notification, sizeof(notification)) != 0)
                 THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{notification}, THIS->ownNode);
-            }
         }
         THIS->setBellText(THIS->db.uiConfig.banner_enabled, THIS->db.uiConfig.alert_enabled);
         THIS->controller->storeUIConfig(THIS->db.uiConfig);
@@ -3043,6 +3374,23 @@ void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
         }
         bool &banner = THIS->db.uiConfig.banner_enabled;
         bool &sound = THIS->db.uiConfig.alert_enabled;
+#if defined(HAS_DRV2605)
+        bool vibra = THIS->db.module_config.external_notification.alert_message_vibra;
+        // Cycle: Banner+Sound+Vibra -> Banner+Sound -> Banner+Vibra (manner) -> Banner only -> Banner+Sound+Vibra
+        if (banner && sound && vibra) {
+            vibra = false;
+        } else if (banner && sound) {
+            sound = false;
+            vibra = true;
+        } else if (banner && vibra && !sound) {
+            vibra = false;
+        } else {
+            banner = true;
+            sound = true;
+            vibra = true;
+        }
+        applyBellState(vibra);
+#else
         // cycle: banner & sound -> sound only -> banner only -> banner & sound
         if (banner && sound) {
             banner = false;
@@ -3053,13 +3401,26 @@ void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
             banner = true;
             sound = true;
         }
-        applyBellState();
+        applyBellState(false);
+#endif
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         ignoreClicked = true;
+#if defined(HAS_DRV2605)
+        const bool anyOn = THIS->db.uiConfig.banner_enabled || THIS->db.uiConfig.alert_enabled ||
+                           (THIS->db.module_config.has_external_notification &&
+                            THIS->db.module_config.external_notification.alert_message_vibra);
+        const bool nextOn = !anyOn;
+        THIS->db.uiConfig.banner_enabled = nextOn;
+        THIS->db.uiConfig.alert_enabled = nextOn;
+        applyBellState(nextOn);
+#else
         bool off = !THIS->db.uiConfig.banner_enabled && !THIS->db.uiConfig.alert_enabled;
         THIS->db.uiConfig.banner_enabled = off;
         THIS->db.uiConfig.alert_enabled = off;
-        applyBellState();
+        applyBellState(false);
+#endif
     }
 }
 
@@ -3080,6 +3441,8 @@ void TFTView_320x240::ui_event_LocationButton(lv_event_t *e)
         // objects.home_location_button->user_data = (void *)(1 - toggle);
         // Themes::recolorButton(objects.home_location_button, toggle);
     } else if (event_code == LV_EVENT_LONG_PRESSED && THIS->configComplete) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         // toggle GPS not_present <-> enabled
         uint32_t toggle = (uintptr_t)objects.home_location_button->user_data;
         objects.home_location_button->user_data = (void *)(1 - toggle);
@@ -3101,6 +3464,8 @@ void TFTView_320x240::ui_event_WLANButton(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_LONG_PRESSED && THIS->db.config.has_network) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         if ((THIS->db.config.network.wifi_ssid[0] == '\0' || THIS->db.config.network.wifi_psk[0] == '\0') &&
             !THIS->db.connectionStatus.wifi.status.is_connected &&
             !THIS->db.config.network.eth_enabled) { // TODO: this is a workaround for bug in portduino layer
@@ -3129,6 +3494,8 @@ void TFTView_320x240::ui_event_MQTTButton(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_LONG_PRESSED && THIS->configComplete) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         // toggle MQTT on/off
         uint32_t toggle = (uintptr_t)objects.home_mqtt_button->user_data;
         objects.home_mqtt_button->user_data = (void *)(1 - toggle);
@@ -3146,6 +3513,8 @@ void TFTView_320x240::ui_event_home_transfer_button(lv_event_t *e)
 #if defined(HAS_SDCARD) && !defined(ARCH_PORTDUINO)
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         if (THIS->db.config.network.wifi_enabled) {
             lv_label_set_text(objects.home_transfer_label, _("WiFi must be disabled"));
             return;
@@ -3240,6 +3609,8 @@ void TFTView_320x240::ui_event_SDCardButton(lv_event_t *e)
         }
         THIS->updateSDCard();
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
         if (THIS->formatSD) {
             ignoreClicked = true;
             THIS->formatSDCard();
@@ -3289,6 +3660,7 @@ void TFTView_320x240::ui_event_QrButton(lv_event_t *e)
     std::string qr = "https://meshtastic.org/v/#" + base64Https;
     lv_obj_remove_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN);
     THIS->qr = THIS->showQrCode(objects.home_show_qr_panel, qr.c_str());
+    THIS->focusGroupObject(THIS->defaultPanelGroup, objects.home_cancel_qr_button);
 }
 
 void TFTView_320x240::ui_event_CancelQrButton(lv_event_t *e)
@@ -3594,6 +3966,9 @@ void TFTView_320x240::ui_event_quick_chat_button(lv_event_t *e)
             lv_textarea_add_text(objects.message_input_area, quickMsg);
         }
         if (event_code == LV_EVENT_LONG_PRESSED) {
+            if (lv_indev_t *indev = lv_indev_active()) {
+                lv_indev_wait_release(indev);
+            }
             lv_obj_send_event(objects.message_input_area, LV_EVENT_READY, nullptr);
             lv_event_stop_processing(e);
         }
@@ -3906,13 +4281,18 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
         }
 
         lv_dropdown_set_selected(objects.settings_ringtone_dropdown, THIS->db.uiConfig.ring_tone_id - 1);
+        lv_obj_align(objects.settings_alert_buzzer_panel, LV_ALIGN_TOP_MID, 0, 4);
+#if defined(USE_I2S_BUZZER) || defined(HAS_DRV2605)
+        lv_obj_set_height(objects.settings_alert_buzzer_panel, 186);
+#endif
 #if defined(USE_I2S_BUZZER)
         if (!alertVolumeSlider) {
-            lv_obj_set_height(objects.settings_alert_buzzer_panel, 180);
             alertVolumeLabel = lv_label_create(objects.settings_alert_buzzer_panel);
-            lv_obj_set_pos(alertVolumeLabel, 10, 64);
+            lv_obj_set_pos(alertVolumeLabel, 0, 62);
+            lv_obj_set_style_align(alertVolumeLabel, LV_ALIGN_TOP_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_text_align(alertVolumeLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
             alertVolumeSlider = lv_slider_create(objects.settings_alert_buzzer_panel);
-            lv_obj_set_pos(alertVolumeSlider, LV_PCT(10), 92);
+            lv_obj_set_pos(alertVolumeSlider, LV_PCT(10), 82);
             lv_obj_set_size(alertVolumeSlider, LV_PCT(80), 10);
             lv_slider_set_range(alertVolumeSlider, 0, 100);
             lv_obj_set_style_bg_image_src(alertVolumeSlider, &img_knob_logo_image, LV_PART_KNOB | LV_STATE_DEFAULT);
@@ -3942,12 +4322,48 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
         lv_slider_set_value(alertVolumeSlider, alertVolume, LV_ANIM_OFF);
         updateAlertVolumeLabel(alertVolumeLabel, alertVolume);
 #endif
+#if defined(HAS_DRV2605)
+        if (!alertVibraSwitch) {
+            alertVibraLabel = lv_label_create(objects.settings_alert_buzzer_panel);
+            lv_obj_set_pos(alertVibraLabel, 0, 100);
+            lv_obj_set_size(alertVibraLabel, 125, LV_SIZE_CONTENT);
+            lv_obj_set_style_align(alertVibraLabel, LV_ALIGN_TOP_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_text_align(alertVibraLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_label_set_text(alertVibraLabel, _("Vibration"));
+
+            alertVibraSwitch = lv_switch_create(objects.settings_alert_buzzer_panel);
+            lv_obj_set_pos(alertVibraSwitch, 150, 96);
+            lv_obj_set_size(alertVibraSwitch, 50, 24);
+            lv_obj_add_flag(alertVibraSwitch, LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0xb4b4b4), LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_border_width(alertVibraSwitch, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_border_color(alertVibraSwitch, lv_color_hex(0x606060), LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0xffffff), LV_PART_KNOB | LV_STATE_DEFAULT);
+            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
+            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_PRESSED);
+            if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown))
+                lv_group_add_obj(group, alertVibraSwitch);
+        }
+        const bool vibra_enabled = THIS->db.module_config.external_notification.enabled &&
+                                   THIS->db.module_config.external_notification.alert_message_vibra;
+        if (vibra_enabled) {
+            lv_obj_add_state(alertVibraSwitch, LV_STATE_CHECKED);
+        } else {
+            lv_obj_remove_state(alertVibraSwitch, LV_STATE_CHECKED);
+        }
+#endif
+#if defined(USE_I2S_BUZZER) || defined(HAS_DRV2605)
+        lv_obj_align(objects.obj15, LV_ALIGN_BOTTOM_MID, 0, 6);
+#endif
         if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown)) {
             lv_obj_t *focusOrder[] = {
                 objects.settings_alert_buzzer_switch,
                 objects.settings_ringtone_dropdown,
 #if defined(USE_I2S_BUZZER)
                 alertVolumeSlider,
+#endif
+#if defined(HAS_DRV2605)
+                alertVibraSwitch,
 #endif
                 objects.obj15__ok_button_w,
                 objects.obj15__cancel_button_w,
@@ -4054,10 +4470,13 @@ void TFTView_320x240::ui_event_device_progmode_button(lv_event_t *e)
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
         if (!THIS->controller->isStandalone()) {
 #if defined(HAS_SCREEN) && HAS_SCREEN == 1
+            if (lv_indev_t *indev = lv_indev_active()) {
+                lv_indev_wait_release(indev);
+            }
             ignoreClicked = true;
             // open dialog
             lv_obj_remove_flag(objects.settings_reboot_panel, LV_OBJ_FLAG_HIDDEN);
-            lv_group_focus_obj(objects.settings_reboot_panel);
+            THIS->focusGroupObject(THIS->defaultPanelGroup, objects.obj2__cancel_button_w);
             THIS->activeSettings = eDisplayMode;
 #endif
         }
@@ -4191,6 +4610,7 @@ void TFTView_320x240::ui_event_generate_psk(lv_event_t *e)
     THIS->qr = THIS->showQrCode(objects.settings_modify_channel_qr_panel, qr.c_str());
     lv_obj_add_state(objects.keyboard_button_3, LV_STATE_DISABLED);
     lv_obj_add_state(objects.keyboard_button_4, LV_STATE_DISABLED);
+    THIS->focusGroupObject(THIS->defaultPanelGroup, objects.settings_modify_channel_qr_button);
 }
 
 void TFTView_320x240::ui_event_qr_code(lv_event_t *e)
@@ -4729,38 +5149,17 @@ void TFTView_320x240::ui_event_navHome(lv_event_t *e)
         }
         THIS->map->moveHome();
     } else if (event_code == LV_EVENT_LONG_PRESSED) {
-        ignoreClicked = true;
         // while panning or zooming with keys the keypad focus only parks on the home button
         const auto semantic = input_policy::InputContextState::instance().getSnapshot().focusSemantic;
         lv_indev_t *indev = lv_indev_active();
         if (indev && lv_indev_get_type(indev) == LV_INDEV_TYPE_KEYPAD &&
             (semantic == input_policy::FocusSemantic::Map || semantic == input_policy::FocusSemantic::MapZoom))
             return;
-        float lat, lon;
-        THIS->map->setHomePosition();
-        THIS->map->getHomeLocation(lat, lon);
-
-        int32_t ilat = lat * 1e7f;
-        int32_t ilon = lon * 1e7f;
-        THIS->db.uiConfig.has_map_data = true;
-        THIS->db.uiConfig.map_data.has_home = true;
-        THIS->db.uiConfig.map_data.home.latitude = ilat;
-        THIS->db.uiConfig.map_data.home.longitude = ilon;
-        THIS->db.uiConfig.map_data.home.zoom = MapTileSettings::getZoomLevel();
-        THIS->controller->storeUIConfig(THIS->db.uiConfig);
-
-        meshtastic_Config_PositionConfig &position = THIS->db.config.position;
-        if (position.fixed_position) {
-            THIS->updatePosition(THIS->ownNode, ilat, ilon, 0, 0, 0);
-            if (position.gps_mode != meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
-                // grey out text to indicate it's a fixed position vs. actual GPS position
-                Themes::recolorText(objects.home_location_label, false);
-                THIS->controller->sendConfig(meshtastic_Position{.latitude_i = ilat,
-                                                                 .longitude_i = ilon,
-                                                                 .time = uint32_t(VALID_TIME(THIS->actTime) ? THIS->actTime : 0),
-                                                                 .location_source = meshtastic_Position_LocSource_LOC_MANUAL});
-            }
+        if (indev) {
+            lv_indev_wait_release(indev);
         }
+        ignoreClicked = true;
+        THIS->saveMapHomePosition();
     }
 }
 
@@ -5331,7 +5730,8 @@ void TFTView_320x240::ui_event_node_details(lv_event_t *e)
         lv_label_set_text_static(objects.node_details_signal_label, "RSSI: 0.0 SNR: 0.0");
     }
 #endif
-    THIS->ui_set_active(objects.settings_button, objects.details_panel, objects.top_nodes_panel);
+    lv_obj_remove_flag(objects.details_panel, LV_OBJ_FLAG_HIDDEN);
+    THIS->ui_set_active(objects.settings_button, objects.node_details_panel, objects.top_neighbors_panel);
 }
 
 void TFTView_320x240::ui_event_statistics(lv_event_t *e)
@@ -6534,24 +6934,44 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
         }
         case eAlertBuzzer: {
             meshtastic_ModuleConfig_ExternalNotificationConfig &config = THIS->db.module_config.external_notification;
+            const auto prev = config;
+            const bool wasEnabled = config.enabled;
+            const bool prevUseI2s = config.use_i2s_as_buzzer;
+            const bool prevUsePwm = config.use_pwm;
             int tone = lv_dropdown_get_selected(objects.settings_ringtone_dropdown) + 1;
 
             bool alert_message = lv_obj_has_state(objects.settings_alert_buzzer_switch, LV_STATE_CHECKED);
-            if ((!config.enabled || !config.alert_message_buzzer) && alert_message) {
-                if (!config.enabled || !config.alert_message_buzzer || !config.use_pwm || !config.use_i2s_as_buzzer) {
-                    config.enabled = true;
-                    config.alert_message_buzzer = true;
-                    config.use_pwm = true;
-                    config.nag_timeout = 0;
-#ifdef USE_I2S_BUZZER
-                    config.use_i2s_as_buzzer = true;
-                    config.use_pwm = false;
+#if defined(HAS_DRV2605)
+            const bool vibra_enabled = alertVibraSwitch ? lv_obj_has_state(alertVibraSwitch, LV_STATE_CHECKED) : false;
+            config.alert_message_vibra = vibra_enabled;
+            config.alert_bell_vibra = vibra_enabled;
+#else
+            constexpr bool vibra_enabled = false;
 #endif
+            if (alert_message || vibra_enabled) {
+                config.enabled = true;
+            }
+            if (!config.output_ms) {
+                config.output_ms = 1000;
+            }
+            config.alert_message_buzzer = alert_message;
+            if (alert_message) {
+                config.nag_timeout = 0;
+#ifdef USE_I2S_BUZZER
+                config.use_i2s_as_buzzer = true;
+                config.use_pwm = false;
+#else
+                if (!config.use_i2s_as_buzzer) {
+                    config.use_pwm = true;
                 }
+#endif
+                THIS->ensureBuzzerModeEnabled();
+            }
+            if ((!wasEnabled && config.enabled) ||
+                (wasEnabled && (prevUseI2s != config.use_i2s_as_buzzer || prevUsePwm != config.use_pwm))) {
                 THIS->notifyReboot(true);
-                THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{config}, THIS->ownNode);
-            } else if (!alert_message && config.alert_message_buzzer) {
-                config.alert_message_buzzer = false;
+            }
+            if (std::memcmp(&prev, &config, sizeof(config)) != 0) {
                 THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{config}, THIS->ownNode);
             }
 
@@ -6770,7 +7190,8 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
         }
         case TFTView_320x240::eDisplayMode: {
             lv_obj_add_flag(objects.settings_reboot_panel, LV_OBJ_FLAG_HIDDEN);
-            lv_group_focus_obj(objects.basic_settings_reset_button);
+            lv_group_focus_obj(lv_screen_active() == objects.boot_screen ? objects.progmode_button
+                                                                         : objects.basic_settings_reset_button);
             break;
         }
         case TFTView_320x240::eModifyChannel: {
@@ -8412,6 +8833,45 @@ void TFTView_320x240::showLoRaFrequency(const meshtastic_Config_LoRaConfig &cfg)
 
 void TFTView_320x240::setBellText(bool banner, bool sound)
 {
+#if defined(HAS_DRV2605)
+    const bool vibra = db.module_config.has_external_notification && db.module_config.external_notification.enabled &&
+                       db.module_config.external_notification.alert_message_vibra;
+    if (banner && sound && vibra) {
+        lv_label_set_text(objects.home_bell_label, _("Banner+Snd+Vib"));
+    } else if (banner && sound) {
+        lv_label_set_text(objects.home_bell_label, _("Banner & Sound"));
+    } else if (banner && vibra) {
+        lv_label_set_text(objects.home_bell_label, _("Banner & Vibra"));
+    } else if (sound && vibra) {
+        lv_label_set_text(objects.home_bell_label, _("Sound & Vibra"));
+    } else if (banner) {
+        lv_label_set_text(objects.home_bell_label, _("Banner only"));
+    } else if (sound) {
+        lv_label_set_text(objects.home_bell_label, _("Sound only"));
+    } else if (vibra) {
+        lv_label_set_text(objects.home_bell_label, _("Vibra only"));
+    } else {
+        lv_label_set_text(objects.home_bell_label, _("silent"));
+    }
+
+    char buf[48];
+    const char *alertStatus = _("off");
+    if (db.module_config.has_external_notification && db.module_config.external_notification.enabled) {
+        if (db.module_config.external_notification.alert_message_buzzer && sound) {
+            alertStatus = ringtone[db.uiConfig.ring_tone_id].name;
+        } else if (vibra) {
+            alertStatus = _("Vibra");
+        } else if (db.module_config.external_notification.alert_message_buzzer) {
+            alertStatus = _("silent");
+        }
+    }
+    lv_snprintf(buf, sizeof(buf), _("Message Alert: %s"), alertStatus);
+    lv_label_set_text(objects.basic_settings_alert_label, buf);
+
+    const bool bellActive = banner || sound || vibra;
+    Themes::recolorButton(objects.home_bell_button, bellActive);
+    Themes::recolorText(objects.home_bell_label, bellActive);
+#else
     if (banner && sound) {
         lv_label_set_text(objects.home_bell_label, _("Banner & Sound"));
     } else if (banner) {
@@ -8431,6 +8891,7 @@ void TFTView_320x240::setBellText(bool banner, bool sound)
 
     Themes::recolorButton(objects.home_bell_button, banner || sound);
     Themes::recolorText(objects.home_bell_label, banner || sound);
+#endif
 }
 
 /**
@@ -8679,18 +9140,7 @@ void TFTView_320x240::updateExtNotificationModule(const meshtastic_ModuleConfig_
 {
     db.module_config.external_notification = cfg;
     db.module_config.has_external_notification = true;
-    if (!db.uiConfig.alert_enabled && db.module_config.external_notification.alert_message_buzzer) {
-        db.module_config.external_notification.alert_message_buzzer = false;
-        controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{db.module_config.external_notification},
-                               ownNode);
-    }
-
-    char buf[32];
-    lv_snprintf(buf, sizeof(buf), _("Message Alert: %s"),
-                db.module_config.external_notification.alert_message_buzzer && db.module_config.external_notification.enabled
-                    ? _("on")
-                    : _("off"));
-    lv_label_set_text(objects.basic_settings_alert_label, buf);
+    setBellText(db.uiConfig.banner_enabled, db.uiConfig.alert_enabled);
 }
 
 void TFTView_320x240::updateRingtone(const char rtttl[231])
@@ -9290,6 +9740,34 @@ void TFTView_320x240::hideKeyboard(lv_obj_t *panel)
 
 void TFTView_320x240::cleanupAllOverlays(void)
 {
+    if (objects.settings_modify_channel_qr_panel &&
+        !lv_obj_has_flag(objects.settings_modify_channel_qr_panel, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_remove_state(objects.keyboard_button_3, LV_STATE_DISABLED);
+        lv_obj_remove_state(objects.keyboard_button_4, LV_STATE_DISABLED);
+        lv_obj_add_flag(objects.settings_modify_channel_qr_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    // Close QR code if visible
+    if (qr) {
+        lv_obj_add_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_delete(qr);
+        qr = nullptr;
+    } else if (objects.home_show_qr_panel && !lv_obj_has_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (objects.msg_restore_panel && !lv_obj_has_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (objects.quick_chat_tab_view && !lv_obj_has_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN);
+    }
+
     // Close settings dialog if open by triggering cancel button
     if (activeSettings != eNone) {
         lv_obj_send_event(objects.obj2__cancel_button_w, LV_EVENT_CLICKED, NULL);
@@ -9299,13 +9777,6 @@ void TFTView_320x240::cleanupAllOverlays(void)
     // Close keyboard if visible
     if (objects.keyboard && !lv_obj_has_flag(objects.keyboard, LV_OBJ_FLAG_HIDDEN)) {
         hideKeyboard(activePanel);
-    }
-
-    // Close QR code if visible
-    if (qr) {
-        lv_obj_add_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_delete(qr);
-        qr = nullptr;
     }
 
     // Close message popup if visible
@@ -9417,7 +9888,14 @@ void TFTView_320x240::setGroupFocus(lv_obj_t *panel)
                 focusGroupObject(defaultPanelGroup, first);
         }
     } else if (panel == objects.map_panel) {
-        setMapInputState(input_policy::FocusSemantic::Map);
+        const bool touchMap = displaydriver->hasTouch();
+        setMapInputState(touchMap ? input_policy::FocusSemantic::Map : input_policy::FocusSemantic::MapControls);
+        if (!touchMap) {
+            focusGroupObject(defaultPanelGroup, firstVisibleMapControl());
+        }
+    } else if (panel == objects.node_details_panel) {
+        focusGroupObject(defaultPanelGroup, objects.node_details_panel);
+        input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Scrollable);
     } else if (panel == objects.settings_about_panel) {
         focusGroupObject(defaultPanelGroup, objects.settings_about_panel);
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Scrollable);
@@ -9786,21 +10264,45 @@ void TFTView_320x240::nodeLongPressed(NodeId id)
     }
 }
 
+bool TFTView_320x240::nodeCanDelete(NodeId id) const
+{
+    if (!id || id == ownNode) {
+        return false;
+    }
+#if defined(HAS_QZSS_DCR)
+    if (id > QzssDcr::MICHIBIKI_NODE_NUM_BASE && id <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+        return false;
+    }
+#endif
+    return true;
+}
+
 void TFTView_320x240::nodeDeleteRequested(NodeId id)
 {
-    if (!id || id == ownNode || !nodeStore.find(id)) {
+    if (!nodeCanDelete(id) || !nodeStore.find(id)) {
         return;
     }
-    if (currentNode == id) {
-        selectNode(0);
+    if (controller) {
+        meshtastic_AdminMessage msg = meshtastic_AdminMessage_init_default;
+        msg.which_payload_variant = meshtastic_AdminMessage_remove_by_nodenum_tag;
+        msg.remove_by_nodenum = id;
+        controller->sendAdminMessage(std::move(msg), ownNode);
     }
-    removeNode(id);
+    purgeNode(id);
+    nodesChanged = true;
+    nodeListPresentationForceRebind = true;
     syncNodeListPresentation(true);
 }
 
 void TFTView_320x240::nodeFocusBoundary(bool forward)
 {
     (void)forward;
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+    lv_indev_t *indev = lv_indev_active();
+    if (indev && lv_indev_get_type(indev) == LV_INDEV_TYPE_ENCODER) {
+        return;
+    }
+#endif
     setInputGroup(groups.mainButtons);
     lv_obj_t *target = lastMainButton ? lastMainButton : objects.nodes_button;
     lv_group_focus_obj(target);

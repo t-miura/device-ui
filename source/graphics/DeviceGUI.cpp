@@ -81,42 +81,20 @@ static lv_obj_t *pagerNodeButtonInRow(lv_group_t *group, lv_obj_t *row)
 
 static bool pagerMoveNodeFocus(lv_group_t *group, int16_t diff)
 {
-    lv_obj_t *focused = group ? lv_group_get_focused(group) : nullptr;
+    if (!group || !diff)
+        return false;
+    lv_obj_t *focused = lv_group_get_focused(group);
     lv_obj_t *focusedRow = focused ? lv_obj_get_parent(focused) : nullptr;
     if (pagerNodeButtonInRow(group, focusedRow) != focused)
         return false;
 
-    int count = 0;
-    int current = -1;
-    for (uint32_t i = 0; i < lv_obj_get_child_count(objects.nodes_panel); ++i) {
-        lv_obj_t *button = pagerNodeButtonInRow(group, lv_obj_get_child(objects.nodes_panel, i));
-        if (!button)
-            continue;
-        if (button == focused)
-            current = count;
-        ++count;
+    while (diff > 0) {
+        lv_group_focus_next(group);
+        --diff;
     }
-    if (current < 0 || count == 0)
-        return false;
-
-    int targetIndex = current + diff;
-    if (lv_group_get_wrap(group)) {
-        targetIndex %= count;
-        if (targetIndex < 0)
-            targetIndex += count;
-    } else if (targetIndex < 0) {
-        targetIndex = 0;
-    } else if (targetIndex >= count) {
-        targetIndex = count - 1;
-    }
-    for (uint32_t i = 0; i < lv_obj_get_child_count(objects.nodes_panel); ++i) {
-        lv_obj_t *button = pagerNodeButtonInRow(group, lv_obj_get_child(objects.nodes_panel, i));
-        if (!button)
-            continue;
-        if (targetIndex-- == 0) {
-            lv_group_focus_obj(button);
-            break;
-        }
+    while (diff < 0) {
+        lv_group_focus_prev(group);
+        ++diff;
     }
     return true;
 }
@@ -181,8 +159,10 @@ static bool pagerMoveMapFocus(lv_group_t *group, int16_t diff)
             current = count;
         ++count;
     }
-    if (current < 0 || count == 0)
+    if (count == 0)
         return false;
+    if (current < 0)
+        current = diff > 0 ? -1 : 0;
 
     int targetIndex = (current + diff % count + count) % count;
     for (int i = 0; i < 8; ++i) {
@@ -227,19 +207,26 @@ static bool pagerFocusTargetAvailable(lv_obj_t *obj)
     if (!obj || obj == objects.home_container)
         return false;
 
-    uint32_t activeTabIndex = lv_tabview_get_tab_active(objects.controller_tab_view);
-    lv_obj_t *tabBar = lv_tabview_get_tab_bar(objects.controller_tab_view);
-    lv_obj_t *activeTabButton = lv_obj_get_child_by_type(tabBar, activeTabIndex, &lv_button_class);
-    if (obj == activeTabButton)
-        return false;
-
-    lv_obj_t *inactiveTab = activeTabIndex == 0 ? objects.tab_page_tools : objects.tab_page_basic_settings;
     bool inScrollablePanel = false;
-    for (lv_obj_t *parent = obj; parent; parent = lv_obj_get_parent(parent)) {
-        if (parent == inactiveTab || lv_obj_has_flag(parent, LV_OBJ_FLAG_HIDDEN))
+    for (lv_obj_t *child = obj; child; child = lv_obj_get_parent(child)) {
+        if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN))
             return false;
-        if (parent != obj && lv_obj_has_flag(parent, LV_OBJ_FLAG_SCROLLABLE))
+        if (child != obj && lv_obj_has_flag(child, LV_OBJ_FLAG_SCROLLABLE))
             inScrollablePanel = true;
+
+        lv_obj_t *parent = lv_obj_get_parent(child);
+        lv_obj_t *grandparent = parent ? lv_obj_get_parent(parent) : nullptr;
+        if (grandparent && lv_obj_check_type(grandparent, &lv_tabview_class)) {
+            const uint32_t activeTabIndex = lv_tabview_get_tab_active(grandparent);
+            if (parent == lv_tabview_get_tab_bar(grandparent)) {
+                lv_obj_t *activeTabButton = lv_obj_get_child_by_type(parent, activeTabIndex, &lv_button_class);
+                if (child == activeTabButton)
+                    return false;
+            } else if (parent == lv_tabview_get_content(grandparent)) {
+                if (lv_obj_get_index(child) != static_cast<int32_t>(activeTabIndex))
+                    return false;
+            }
+        }
     }
     return lv_obj_is_visible(obj) || (lv_obj_get_screen(obj) == lv_screen_active() && inScrollablePanel);
 }
@@ -305,6 +292,34 @@ bool pagerHandleBack(lv_indev_t *indev)
 
     lv_obj_t *focused = lv_group_get_focused(group);
     lv_obj_t *screen = lv_screen_active();
+    if (screen == objects.main_screen) {
+        if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
+            return true;
+        }
+        if (objects.msg_restore_panel && !lv_obj_has_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+            return true;
+        }
+        if (objects.home_show_qr_panel && !lv_obj_has_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
+            objects.home_cancel_qr_button) {
+            lv_obj_send_event(objects.home_cancel_qr_button, LV_EVENT_CLICKED, nullptr);
+            return true;
+        }
+        if (objects.settings_modify_channel_qr_panel &&
+            !lv_obj_has_flag(objects.settings_modify_channel_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
+            objects.settings_modify_channel_qr_button) {
+            lv_obj_send_event(objects.settings_modify_channel_qr_button, LV_EVENT_CLICKED, nullptr);
+            return true;
+        }
+        if (objects.messages_panel && !lv_obj_has_flag(objects.messages_panel, LV_OBJ_FLAG_HIDDEN) &&
+            objects.quick_chat_tab_view && !lv_obj_has_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN);
+            if (objects.message_input_area && lv_obj_get_group(objects.message_input_area) == group)
+                lv_group_focus_obj(objects.message_input_area);
+            return true;
+        }
+    }
 
     lv_obj_t *cancelButtons[] = {
         objects.obj2__cancel_button_w,  objects.obj3__cancel_button_w,  objects.obj4__cancel_button_w,
@@ -344,6 +359,11 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
     if (lv_screen_active() == objects.blank_screen)
         return true;
 
+    if (lv_screen_active() == objects.lock_screen && focused == objects.screen_lock_button_matrix) {
+        lv_group_set_editing(group, true);
+        return false;
+    }
+
     lv_obj_t *scrollPanel = nullptr;
     if (!lv_obj_has_flag(objects.settings_about_panel, LV_OBJ_FLAG_HIDDEN))
         scrollPanel = objects.settings_about_panel;
@@ -351,6 +371,8 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
         scrollPanel = objects.tools_statistics_panel;
     else if (!lv_obj_has_flag(objects.tools_packet_log_panel, LV_OBJ_FLAG_HIDDEN))
         scrollPanel = objects.tools_packet_log_panel;
+    else if (objects.node_details_panel && !lv_obj_has_flag(objects.node_details_panel, LV_OBJ_FLAG_HIDDEN))
+        scrollPanel = objects.node_details_panel;
     if (scrollPanel) {
         for (int16_t step = 0; step < abs(diff); ++step)
             lv_obj_scroll_by_bounded(scrollPanel, 0, diff > 0 ? -80 : 80, LV_ANIM_ON);

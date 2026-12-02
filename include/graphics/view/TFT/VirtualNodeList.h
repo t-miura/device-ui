@@ -15,6 +15,7 @@ class NodeListActionSink
     virtual void nodeClicked(NodeId id) = 0;
     virtual void nodeLongPressed(NodeId id) = 0;
     virtual void nodeDeleteRequested(NodeId id) { (void)id; }
+    virtual bool nodeCanDelete(NodeId id) const { return id != 0; }
     virtual void nodeFocusBoundary(bool forward) {}
     virtual void nodePositionClicked(NodeId id) {}
     virtual ~NodeListActionSink() = default;

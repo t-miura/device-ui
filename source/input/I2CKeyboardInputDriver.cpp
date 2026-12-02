@@ -286,43 +286,95 @@ void TLoraPagerKeyboardInputDriver::init(void)
 
 void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data)
 {
-    static bool releasePending = false;
+    static uint8_t heldRawKey = 0;
+    static uint32_t heldKeyValue = 0;
+    static uint32_t heldSinceMs = 0;
+    static bool tapReleasePending = false;
+    static uint8_t queuedRawKey = 0;
+
     data->state = LV_INDEV_STATE_RELEASED;
     data->key = 0;
 
-    if (releasePending) {
-        releasePending = false;
-        data->continue_reading = true;
+    if (tapReleasePending) {
+        tapReleasePending = false;
+        data->continue_reading = (queuedRawKey != 0);
         return;
     }
 
-    if (pagerKeyboardI2cFaulted && static_cast<uint32_t>(lv_tick_get() - pagerKeyboardLastI2cFailureMs) < 1000)
+    if (pagerKeyboardI2cFaulted && static_cast<uint32_t>(lv_tick_get() - pagerKeyboardLastI2cFailureMs) < 1000) {
+        heldRawKey = 0;
+        heldKeyValue = 0;
+        queuedRawKey = 0;
         return;
+    }
     pagerKeyboardI2cFaulted = false;
 
-    uint8_t count = pagerKeyboardReadRegister(address, 0x03) & 0x0F;
-    if (!count)
+    uint8_t count = queuedRawKey ? 0 : (pagerKeyboardReadRegister(address, 0x03) & 0x0F);
+    if (pagerKeyboardI2cFaulted) {
+        heldRawKey = 0;
+        heldKeyValue = 0;
+        queuedRawKey = 0;
         return;
-    while (count--) {
-        uint8_t event = pagerKeyboardReadRegister(address, 0x04);
-        if (pagerKeyboardI2cFaulted)
-            return;
-        if ((event & 0x80) == 0)
+    }
+
+    if (!queuedRawKey && count == 0) {
+        if (heldRawKey != 0) {
+            if (static_cast<uint32_t>(lv_tick_get() - heldSinceMs) < 4000) {
+                data->key = heldKeyValue;
+                data->state = LV_INDEV_STATE_PRESSED;
+            } else {
+                heldRawKey = 0;
+                heldKeyValue = 0;
+            }
+        }
+        return;
+    }
+
+    while (queuedRawKey || count > 0) {
+        uint8_t event = 0;
+        if (queuedRawKey) {
+            event = static_cast<uint8_t>(0x80 | queuedRawKey);
+            queuedRawKey = 0;
+        } else {
+            event = pagerKeyboardReadRegister(address, 0x04);
+            --count;
+            if (pagerKeyboardI2cFaulted) {
+                heldRawKey = 0;
+                heldKeyValue = 0;
+                return;
+            }
+        }
+
+        const uint8_t rawCode = event & 0x7F;
+        if ((event & 0x80) == 0) {
+            if (heldRawKey != 0 && rawCode == heldRawKey) {
+                heldRawKey = 0;
+                heldKeyValue = 0;
+                if (count == 0)
+                    pagerKeyboardWriteRegister(address, 0x02, 0x01);
+                data->continue_reading = (count > 0);
+                return;
+            }
             continue;
+        }
 
         lv_display_trigger_activity(lv_indev_get_display(indev));
-        uint8_t keyIndex = (event & 0x7F) - 1;
+        if (rawCode == 0)
+            continue;
+        const uint8_t keyIndex = rawCode - 1;
         uint32_t keyValue = 0;
+        bool singleShot = false;
         lv_group_t *group = lv_indev_get_group(indev);
         lv_obj_t *focused = group ? lv_group_get_focused(group) : nullptr;
         const bool textArea = focused && lv_obj_check_type(focused, &lv_textarea_class);
+        const bool pinMatrix = focused && lv_obj_check_type(focused, &lv_buttonmatrix_class);
         if (keyIndex == 20) {
             pagerKeyboardModifiers ^= 0x02;
             pagerFunctionModifierActive = (pagerKeyboardModifiers & 0x02) != 0;
         } else if (keyIndex == 28) {
             pagerKeyboardModifiers ^= 0x01;
         } else if (keyIndex == 19 || keyIndex == 29) {
-            const bool back = !textArea || (pagerKeyboardModifiers & 0x02);
+            const bool back = (!textArea && !pinMatrix) || (pagerKeyboardModifiers & 0x02);
             pagerKeyboardModifiers = 0;
             pagerFunctionModifierActive = false;
             if (back) {
@@ -332,15 +384,20 @@ void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *in
                     continue;
 #endif
                 keyValue = LV_KEY_ESC;
+                singleShot = true;
             } else {
                 keyValue = keyIndex == 19 ? LV_KEY_ENTER : LV_KEY_BACKSPACE;
             }
         } else if (keyIndex < 31) {
-            const uint8_t mapIndex = (pagerKeyboardModifiers & 0x02) ? 2 : ((pagerKeyboardModifiers & 0x01) ? 1 : 0);
+            uint8_t mapIndex = (pagerKeyboardModifiers & 0x02) ? 2 : ((pagerKeyboardModifiers & 0x01) ? 1 : 0);
+            if (pinMatrix && mapIndex == 0 && keyIndex < 10)
+                mapIndex = 2; // Direct 1..9, 0 digit entry on the lock screen PIN pad.
             keyValue = static_cast<uint8_t>(pagerKeyboardMap[keyIndex][mapIndex]);
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
-            if (keyIndex == 30 && mapIndex == 2 && focused && focused == pagerJapaneseImeTarget)
+            if (keyIndex == 30 && mapIndex == 2 && focused && focused == pagerJapaneseImeTarget) {
                 keyValue = JapaneseIme::toggleKey;
+                singleShot = true;
+            }
 #endif
             if (keyValue != 0) {
                 pagerKeyboardModifiers = 0;
@@ -349,14 +406,48 @@ void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *in
         }
 
         if (keyValue != 0) {
+            if (count == 0)
+                pagerKeyboardWriteRegister(address, 0x02, 0x01);
+            if (heldRawKey != 0 && heldRawKey != rawCode) {
+                // Emit a clean release tick for the prior held key before pressing the new key.
+                heldRawKey = 0;
+                heldKeyValue = 0;
+                if (singleShot) {
+                    data->key = keyValue;
+                    data->state = LV_INDEV_STATE_PRESSED;
+                    tapReleasePending = true;
+                } else {
+                    queuedRawKey = rawCode;
+                }
+                data->continue_reading = true;
+                return;
+            }
             data->key = keyValue;
             data->state = LV_INDEV_STATE_PRESSED;
-            data->continue_reading = true;
-            releasePending = true;
+            if (singleShot) {
+                heldRawKey = 0;
+                heldKeyValue = 0;
+                data->continue_reading = true;
+                tapReleasePending = true;
+            } else {
+                heldRawKey = rawCode;
+                heldKeyValue = keyValue;
+                heldSinceMs = lv_tick_get();
+                data->continue_reading = (count > 0);
+            }
             return;
         }
     }
     pagerKeyboardWriteRegister(address, 0x02, 0x01);
+    if (heldRawKey != 0) {
+        if (static_cast<uint32_t>(lv_tick_get() - heldSinceMs) < 4000) {
+            data->key = heldKeyValue;
+            data->state = LV_INDEV_STATE_PRESSED;
+        } else {
+            heldRawKey = 0;
+            heldKeyValue = 0;
+        }
+    }
 }
 
 // ---------- TDeckProKeyboardInputDriver Implementation ----------
