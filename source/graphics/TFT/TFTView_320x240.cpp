@@ -69,8 +69,10 @@ extern void pagerSetActiveMenuButton(lv_obj_t *button);
 #include <sstream>
 #include <time.h>
 
+static lv_obj_t *alertBannerLabel = nullptr;
+static lv_obj_t *alertBannerSwitch = nullptr;
 #if defined(USE_I2S_BUZZER)
-static constexpr uint8_t defaultAlertVolume = 60;
+static constexpr uint8_t defaultAlertVolume = 50;
 static uint8_t alertVolume = defaultAlertVolume;
 static lv_obj_t *alertVolumeSlider = nullptr;
 static lv_obj_t *alertVolumeLabel = nullptr;
@@ -3376,14 +3378,23 @@ void TFTView_320x240::ui_event_BellButton(lv_event_t *e)
         bool &sound = THIS->db.uiConfig.alert_enabled;
 #if defined(HAS_DRV2605)
         bool vibra = THIS->db.module_config.external_notification.alert_message_vibra;
-        // Cycle: Banner+Sound+Vibra -> Banner+Sound -> Banner+Vibra (manner) -> Banner only -> Banner+Sound+Vibra
+        // Cycle: Banner+Snd+Vib -> Banner+Snd -> Banner+Vib -> Banner -> Snd+Vib -> Snd -> Vib -> Banner+Snd+Vib
         if (banner && sound && vibra) {
             vibra = false;
         } else if (banner && sound) {
             sound = false;
             vibra = true;
-        } else if (banner && vibra && !sound) {
+        } else if (banner && vibra) {
             vibra = false;
+        } else if (banner) {
+            banner = false;
+            sound = true;
+            vibra = true;
+        } else if (sound && vibra) {
+            vibra = false;
+        } else if (sound) {
+            sound = false;
+            vibra = true;
         } else {
             banner = true;
             sound = true;
@@ -4281,18 +4292,57 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
         }
 
         lv_dropdown_set_selected(objects.settings_ringtone_dropdown, THIS->db.uiConfig.ring_tone_id - 1);
+        lv_obj_set_style_pad_top(objects.settings_alert_buzzer_panel, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_pad_bottom(objects.settings_alert_buzzer_panel, 6, LV_PART_MAIN | LV_STATE_DEFAULT);
+#if defined(USE_I2S_BUZZER) && defined(HAS_DRV2605)
         lv_obj_align(objects.settings_alert_buzzer_panel, LV_ALIGN_TOP_MID, 0, 4);
-#if defined(USE_I2S_BUZZER) || defined(HAS_DRV2605)
-        lv_obj_set_height(objects.settings_alert_buzzer_panel, 186);
+        lv_obj_set_height(objects.settings_alert_buzzer_panel, 214);
+#elif defined(USE_I2S_BUZZER) || defined(HAS_DRV2605)
+        lv_obj_align(objects.settings_alert_buzzer_panel, LV_ALIGN_TOP_MID, 0, 10);
+        lv_obj_set_height(objects.settings_alert_buzzer_panel, 188);
+#else
+        lv_obj_align(objects.settings_alert_buzzer_panel, LV_ALIGN_TOP_MID, 0, 16);
+        lv_obj_set_height(objects.settings_alert_buzzer_panel, 162);
 #endif
+        lv_obj_set_pos(objects.settings_ringtone_dropdown, 10, 28);
+        lv_obj_set_height(objects.settings_ringtone_dropdown, 28);
+
+        auto createAlertRowSwitch = [&](int32_t y, const char *text, lv_obj_t *&labelObj, lv_obj_t *&switchObj) {
+            if (!switchObj) {
+                labelObj = lv_label_create(objects.settings_alert_buzzer_panel);
+                lv_obj_set_pos(labelObj, 0, y + 4);
+                lv_obj_set_size(labelObj, 125, LV_SIZE_CONTENT);
+                lv_obj_set_style_align(labelObj, LV_ALIGN_TOP_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_text_align(labelObj, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_label_set_text(labelObj, text);
+
+                switchObj = lv_switch_create(objects.settings_alert_buzzer_panel);
+                lv_obj_set_pos(switchObj, 150, y);
+                lv_obj_set_size(switchObj, 50, 24);
+                lv_obj_add_flag(switchObj, LV_OBJ_FLAG_EVENT_BUBBLE);
+                lv_obj_set_style_bg_color(switchObj, lv_color_hex(0xb4b4b4), LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_border_width(switchObj, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_border_color(switchObj, lv_color_hex(0x606060), LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_bg_color(switchObj, lv_color_hex(0xffffff), LV_PART_KNOB | LV_STATE_DEFAULT);
+                lv_obj_set_style_bg_color(switchObj, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
+                lv_obj_set_style_bg_color(switchObj, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_PRESSED);
+            }
+        };
+
+        createAlertRowSwitch(60, _("Banner"), alertBannerLabel, alertBannerSwitch);
+        if (THIS->db.uiConfig.banner_enabled) {
+            lv_obj_add_state(alertBannerSwitch, LV_STATE_CHECKED);
+        } else {
+            lv_obj_remove_state(alertBannerSwitch, LV_STATE_CHECKED);
+        }
 #if defined(USE_I2S_BUZZER)
         if (!alertVolumeSlider) {
             alertVolumeLabel = lv_label_create(objects.settings_alert_buzzer_panel);
-            lv_obj_set_pos(alertVolumeLabel, 0, 62);
+            lv_obj_set_pos(alertVolumeLabel, 0, 88);
             lv_obj_set_style_align(alertVolumeLabel, LV_ALIGN_TOP_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
             lv_obj_set_style_text_align(alertVolumeLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
             alertVolumeSlider = lv_slider_create(objects.settings_alert_buzzer_panel);
-            lv_obj_set_pos(alertVolumeSlider, LV_PCT(10), 82);
+            lv_obj_set_pos(alertVolumeSlider, LV_PCT(10), 107);
             lv_obj_set_size(alertVolumeSlider, LV_PCT(80), 10);
             lv_slider_set_range(alertVolumeSlider, 0, 100);
             lv_obj_set_style_bg_image_src(alertVolumeSlider, &img_knob_logo_image, LV_PART_KNOB | LV_STATE_DEFAULT);
@@ -4316,34 +4366,17 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
                     updateAlertVolumeLabel(label, lv_slider_get_value(slider));
                 },
                 LV_EVENT_VALUE_CHANGED, alertVolumeLabel);
-            if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown))
-                lv_group_add_obj(group, alertVolumeSlider);
         }
         lv_slider_set_value(alertVolumeSlider, alertVolume, LV_ANIM_OFF);
         updateAlertVolumeLabel(alertVolumeLabel, alertVolume);
 #endif
 #if defined(HAS_DRV2605)
-        if (!alertVibraSwitch) {
-            alertVibraLabel = lv_label_create(objects.settings_alert_buzzer_panel);
-            lv_obj_set_pos(alertVibraLabel, 0, 100);
-            lv_obj_set_size(alertVibraLabel, 125, LV_SIZE_CONTENT);
-            lv_obj_set_style_align(alertVibraLabel, LV_ALIGN_TOP_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_text_align(alertVibraLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_label_set_text(alertVibraLabel, _("Vibration"));
-
-            alertVibraSwitch = lv_switch_create(objects.settings_alert_buzzer_panel);
-            lv_obj_set_pos(alertVibraSwitch, 150, 96);
-            lv_obj_set_size(alertVibraSwitch, 50, 24);
-            lv_obj_add_flag(alertVibraSwitch, LV_OBJ_FLAG_EVENT_BUBBLE);
-            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0xb4b4b4), LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_border_width(alertVibraSwitch, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_border_color(alertVibraSwitch, lv_color_hex(0x606060), LV_PART_MAIN | LV_STATE_DEFAULT);
-            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0xffffff), LV_PART_KNOB | LV_STATE_DEFAULT);
-            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
-            lv_obj_set_style_bg_color(alertVibraSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_PRESSED);
-            if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown))
-                lv_group_add_obj(group, alertVibraSwitch);
-        }
+#if defined(USE_I2S_BUZZER)
+        constexpr int32_t vibraRowY = 123;
+#else
+        constexpr int32_t vibraRowY = 90;
+#endif
+        createAlertRowSwitch(vibraRowY, _("Vibration"), alertVibraLabel, alertVibraSwitch);
         const bool vibra_enabled = THIS->db.module_config.external_notification.enabled &&
                                    THIS->db.module_config.external_notification.alert_message_vibra;
         if (vibra_enabled) {
@@ -4352,13 +4385,12 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
             lv_obj_remove_state(alertVibraSwitch, LV_STATE_CHECKED);
         }
 #endif
-#if defined(USE_I2S_BUZZER) || defined(HAS_DRV2605)
         lv_obj_align(objects.obj15, LV_ALIGN_BOTTOM_MID, 0, 6);
-#endif
         if (lv_group_t *group = lv_obj_get_group(objects.settings_ringtone_dropdown)) {
             lv_obj_t *focusOrder[] = {
                 objects.settings_alert_buzzer_switch,
                 objects.settings_ringtone_dropdown,
+                alertBannerSwitch,
 #if defined(USE_I2S_BUZZER)
                 alertVolumeSlider,
 #endif
@@ -6956,7 +6988,6 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
             }
             config.alert_message_buzzer = alert_message;
             if (alert_message) {
-                config.nag_timeout = 0;
 #ifdef USE_I2S_BUZZER
                 config.use_i2s_as_buzzer = true;
                 config.use_pwm = false;
@@ -6975,7 +7006,8 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
                 THIS->controller->sendConfig(meshtastic_ModuleConfig_ExternalNotificationConfig{config}, THIS->ownNode);
             }
 
-            // the banner setting is not part of this dialog and stays untouched
+            if (alertBannerSwitch)
+                THIS->db.uiConfig.banner_enabled = lv_obj_has_state(alertBannerSwitch, LV_STATE_CHECKED);
             THIS->db.uiConfig.alert_enabled = alert_message;
             THIS->db.uiConfig.ring_tone_id = tone;
 #if defined(USE_I2S_BUZZER)
@@ -8854,11 +8886,17 @@ void TFTView_320x240::setBellText(bool banner, bool sound)
         lv_label_set_text(objects.home_bell_label, _("silent"));
     }
 
-    char buf[48];
+    char alertBuf[40];
+    char buf[64];
     const char *alertStatus = _("off");
     if (db.module_config.has_external_notification && db.module_config.external_notification.enabled) {
         if (db.module_config.external_notification.alert_message_buzzer && sound) {
-            alertStatus = ringtone[db.uiConfig.ring_tone_id].name;
+            if (vibra) {
+                lv_snprintf(alertBuf, sizeof(alertBuf), "%s+Vib", ringtone[db.uiConfig.ring_tone_id].name);
+                alertStatus = alertBuf;
+            } else {
+                alertStatus = ringtone[db.uiConfig.ring_tone_id].name;
+            }
         } else if (vibra) {
             alertStatus = _("Vibra");
         } else if (db.module_config.external_notification.alert_message_buzzer) {
