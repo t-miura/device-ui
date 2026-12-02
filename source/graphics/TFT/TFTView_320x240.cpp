@@ -71,6 +71,8 @@ extern void pagerSetActiveMenuButton(lv_obj_t *button);
 
 static lv_obj_t *alertBannerLabel = nullptr;
 static lv_obj_t *alertBannerSwitch = nullptr;
+static lv_obj_t *kbBacklightLabel = nullptr;
+static lv_obj_t *kbBacklightSwitch = nullptr;
 #if defined(USE_I2S_BUZZER)
 static constexpr uint8_t defaultAlertVolume = 50;
 static uint8_t alertVolume = defaultAlertVolume;
@@ -235,6 +237,42 @@ fs::FS &fileSystem = PortduinoFS;
 #include "LittleFS.h"
 fs::FS &fileSystem = LittleFS;
 #endif
+
+namespace
+{
+constexpr const char *kbBacklightPrefsDir = "/prefs";
+constexpr const char *kbBacklightPrefsPath = "/prefs/kb_backlight.dat";
+
+void loadKeyboardBacklightPrefs()
+{
+    if (!I2CKeyboardInputDriver::hasKeyboardBacklight())
+        return;
+
+    uint8_t buf[KeyboardBacklightState::serializedSize] = {};
+    size_t readBytes = 0;
+    if (fileSystem.exists(kbBacklightPrefsPath)) {
+        if (File file = fileSystem.open(kbBacklightPrefsPath, FILE_READ)) {
+            readBytes = file.read(buf, sizeof(buf));
+            file.close();
+        }
+    }
+    I2CKeyboardInputDriver::loadKeyboardBacklightConfig(readBytes == sizeof(buf) ? buf : nullptr, readBytes);
+}
+
+void saveKeyboardBacklightPrefsIfDirty()
+{
+    uint8_t buf[KeyboardBacklightState::serializedSize] = {};
+    if (!I2CKeyboardInputDriver::consumeKeyboardBacklightDirty(buf))
+        return;
+
+    if (!fileSystem.exists(kbBacklightPrefsDir))
+        fileSystem.mkdir(kbBacklightPrefsDir);
+    if (File file = fileSystem.open(kbBacklightPrefsPath, FILE_WRITE)) {
+        file.write(buf, sizeof(buf));
+        file.close();
+    }
+}
+} // namespace
 
 #if defined(ARCH_PORTDUINO)
 #include "util/LinuxHelper.h"
@@ -603,6 +641,7 @@ void TFTView_320x240::init(IClientBase *client)
     const uint32_t screenHeight = lv_display_get_vertical_resolution(displaydriver->getDisplay());
     lv_obj_set_size(objects.boot_screen, screenWidth, screenHeight);
     FileLoader::init(&fileSystem);
+    loadKeyboardBacklightPrefs();
     if (!FileLoader::loadBootImage(objects.boot_logo))
         lv_image_set_src(objects.boot_logo, &img_meshtastic_boot_logo_image);
     // if boot logo is too big remove the label and center the image
@@ -4191,6 +4230,56 @@ void TFTView_320x240::ui_event_brightness_button(lv_event_t *e)
         lv_snprintf(buf, sizeof(buf), _("Brightness: %d%%"), brightness);
         lv_label_set_text(objects.settings_brightness_label, buf);
         lv_slider_set_value(objects.brightness_slider, brightness, LV_ANIM_OFF);
+        if (I2CKeyboardInputDriver::hasKeyboardBacklight()) {
+            lv_obj_set_style_pad_top(objects.settings_brightness_panel, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_set_style_pad_bottom(objects.settings_brightness_panel, 6, LV_PART_MAIN | LV_STATE_DEFAULT);
+            lv_obj_align(objects.settings_brightness_panel, LV_ALIGN_TOP_MID, 0, 26);
+            lv_obj_set_height(objects.settings_brightness_panel, 148);
+            if (!kbBacklightSwitch) {
+                kbBacklightLabel = lv_label_create(objects.settings_brightness_panel);
+                lv_obj_set_pos(kbBacklightLabel, 0, 56);
+                lv_obj_set_size(kbBacklightLabel, 140, LV_SIZE_CONTENT);
+                lv_obj_set_style_align(kbBacklightLabel, LV_ALIGN_TOP_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_text_align(kbBacklightLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_label_set_text(kbBacklightLabel, _("KB Backlight"));
+
+                kbBacklightSwitch = lv_switch_create(objects.settings_brightness_panel);
+                lv_obj_set_pos(kbBacklightSwitch, 150, 52);
+                lv_obj_set_size(kbBacklightSwitch, 50, 24);
+                lv_obj_add_flag(kbBacklightSwitch, LV_OBJ_FLAG_EVENT_BUBBLE);
+                lv_obj_set_style_bg_color(kbBacklightSwitch, lv_color_hex(0xb4b4b4), LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_border_width(kbBacklightSwitch, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_border_color(kbBacklightSwitch, lv_color_hex(0x606060), LV_PART_MAIN | LV_STATE_DEFAULT);
+                lv_obj_set_style_bg_color(kbBacklightSwitch, lv_color_hex(0xffffff), LV_PART_KNOB | LV_STATE_DEFAULT);
+                lv_obj_set_style_bg_color(kbBacklightSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
+                lv_obj_set_style_bg_color(kbBacklightSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_PRESSED);
+                lv_obj_add_event_cb(
+                    kbBacklightSwitch,
+                    [](lv_event_t *event) {
+                        auto *sw = static_cast<lv_obj_t *>(lv_event_get_target(event));
+                        I2CKeyboardInputDriver::setKeyboardBacklightPreview(lv_obj_has_state(sw, LV_STATE_CHECKED));
+                    },
+                    LV_EVENT_VALUE_CHANGED, nullptr);
+            }
+            if (I2CKeyboardInputDriver::isKeyboardBacklightSyncEnabled()) {
+                lv_obj_add_state(kbBacklightSwitch, LV_STATE_CHECKED);
+            } else {
+                lv_obj_remove_state(kbBacklightSwitch, LV_STATE_CHECKED);
+            }
+            lv_obj_align(objects.obj10, LV_ALIGN_BOTTOM_MID, 0, 6);
+            if (lv_group_t *group = lv_obj_get_group(objects.brightness_slider)) {
+                lv_obj_t *focusOrder[] = {
+                    objects.brightness_slider,
+                    kbBacklightSwitch,
+                    objects.obj10__ok_button_w,
+                    objects.obj10__cancel_button_w,
+                };
+                for (lv_obj_t *obj : focusOrder)
+                    lv_group_remove_obj(obj);
+                for (lv_obj_t *obj : focusOrder)
+                    lv_group_add_obj(group, obj);
+            }
+        }
         lv_obj_remove_flag(objects.settings_brightness_panel, LV_OBJ_FLAG_HIDDEN);
         lv_group_focus_obj(objects.brightness_slider);
         THIS->disablePanel(objects.controller_panel);
@@ -4547,6 +4636,7 @@ void TFTView_320x240::ui_event_device_shutdown_button(lv_event_t *e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
     if (event_code == LV_EVENT_CLICKED) {
+        I2CKeyboardInputDriver::setKeyboardBacklightDisplayOn(false);
         THIS->controller->requestShutdown(5, THIS->ownNode);
         lv_screen_load_anim(objects.blank_screen, LV_SCR_LOAD_ANIM_FADE_OUT, 4000, 1000, false);
         lv_obj_add_flag(objects.reboot_panel, LV_OBJ_FLAG_HIDDEN);
@@ -6574,8 +6664,13 @@ void TFTView_320x240::setTimeout(uint32_t timeout)
  */
 void TFTView_320x240::setBrightness(uint32_t brightness)
 {
-    char buf[32];
-    lv_snprintf(buf, sizeof(buf), _("Screen Brightness: %d%%"), uint16_t(round((brightness * 100) / 255.0)));
+    char buf[40];
+    const uint16_t pct = uint16_t(round((brightness * 100) / 255.0));
+    if (I2CKeyboardInputDriver::hasKeyboardBacklight() && I2CKeyboardInputDriver::isKeyboardBacklightSyncEnabled()) {
+        lv_snprintf(buf, sizeof(buf), _("Screen Brightness: %d%% + KB"), pct);
+    } else {
+        lv_snprintf(buf, sizeof(buf), _("Screen Brightness: %d%%"), pct);
+    }
     lv_label_set_text(objects.basic_settings_brightness_label, buf);
     THIS->displaydriver->setBrightness((uint8_t)brightness);
 }
@@ -6928,10 +7023,14 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
         case eScreenBrightness: {
             int32_t value = lv_slider_get_value(objects.brightness_slider) * 255 / 100;
             if (value != THIS->db.uiConfig.screen_brightness) {
-                THIS->setBrightness(value);
                 THIS->db.uiConfig.screen_brightness = value;
                 THIS->controller->storeUIConfig(THIS->db.uiConfig);
             }
+            if (kbBacklightSwitch && I2CKeyboardInputDriver::hasKeyboardBacklight()) {
+                I2CKeyboardInputDriver::setKeyboardBacklightSync(lv_obj_has_state(kbBacklightSwitch, LV_STATE_CHECKED));
+                saveKeyboardBacklightPrefsIfDirty();
+            }
+            THIS->setBrightness(THIS->db.uiConfig.screen_brightness);
             lv_obj_add_flag(objects.settings_brightness_panel, LV_OBJ_FLAG_HIDDEN);
             lv_group_focus_obj(objects.basic_settings_brightness_button);
             break;
@@ -7221,6 +7320,7 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
             // revert to old brightness value
             uint32_t old_brightness = THIS->db.uiConfig.screen_brightness;
             THIS->displaydriver->setBrightness((uint8_t)old_brightness);
+            I2CKeyboardInputDriver::cancelKeyboardBacklightPreview();
             break;
         }
         case TFTView_320x240::eTheme: {
@@ -8616,6 +8716,7 @@ void TFTView_320x240::notifyShutdown(void)
 void TFTView_320x240::blankScreen(bool enable)
 {
     ILOG_DEBUG("%s screen (%s)", enable ? "blank" : "unblank", screenLocked ? "locked" : "timeout");
+    I2CKeyboardInputDriver::setKeyboardBacklightDisplayOn(!enable);
     if (enable) {
         pendingFocusRestoreOnMainLoad = false;
         blankedFromLockScreen = objects.lock_screen && lv_screen_active() == objects.lock_screen;
@@ -8637,6 +8738,7 @@ void TFTView_320x240::blankScreen(bool enable)
 
 void TFTView_320x240::screenSaving(bool enabled)
 {
+    I2CKeyboardInputDriver::setKeyboardBacklightDisplayOn(!enabled);
     if (enabled) {
         pendingFocusRestoreOnMainLoad = false;
         ILOG_DEBUG("showing blank screen");
@@ -10762,6 +10864,7 @@ void TFTView_320x240::updateFreeMem(void)
 void TFTView_320x240::task_handler(void)
 {
     MeshtasticView::task_handler();
+    saveKeyboardBacklightPrefsIfDirty();
 
     if (screensInitialised) {
 

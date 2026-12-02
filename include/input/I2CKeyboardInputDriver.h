@@ -3,6 +3,7 @@
 #include "Arduino.h"
 #include "Wire.h"
 #include "input/InputDriver.h"
+#include "input/KeyboardBacklight.h"
 #include <list>
 #include <memory>
 #include <queue>
@@ -15,6 +16,8 @@ class I2CKeyboardInputDriver : public InputDriver
     virtual void init(void) override;
     virtual void task_handler(void) override {};
     virtual void readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data) = 0;
+    virtual bool supportsKeyboardBacklight(void) const { return false; }
+    virtual void applyKeyboardBacklightLevel(uint8_t level) { (void)level; }
     virtual ~I2CKeyboardInputDriver(void) {}
 
     struct KeyboardDefinition {
@@ -25,6 +28,17 @@ class I2CKeyboardInputDriver : public InputDriver
 
     using KeyboardList = std::list<std::unique_ptr<KeyboardDefinition>>;
     static KeyboardList &getI2CKeyboardList(void) { return i2cKeyboardList; }
+
+    static bool hasKeyboardBacklight(void);
+    static bool isKeyboardBacklightSyncEnabled(void);
+    static uint8_t getKeyboardBacklightLevel(void);
+    static void loadKeyboardBacklightConfig(const uint8_t *data, size_t size);
+    static void setKeyboardBacklightSync(bool enabled);
+    static void setKeyboardBacklightPreview(bool enabled);
+    static void cancelKeyboardBacklightPreview(void);
+    static void cycleKeyboardBacklight(void);
+    static void setKeyboardBacklightDisplayOn(bool on);
+    static bool consumeKeyboardBacklightDirty(uint8_t (&out)[KeyboardBacklightState::serializedSize]);
 
   protected:
     bool registerI2CKeyboard(I2CKeyboardInputDriver *driver, std::string name, uint8_t address);
@@ -42,8 +56,13 @@ class TDeckKeyboardInputDriver : public I2CKeyboardInputDriver
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
     static void setJapaneseImeTarget(lv_obj_t *textarea);
 #endif
+    bool supportsKeyboardBacklight(void) const override { return true; }
+    void applyKeyboardBacklightLevel(uint8_t level) override;
     void readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data) override;
     virtual ~TDeckKeyboardInputDriver(void) {}
+
+  private:
+    uint8_t i2cAddress;
 };
 
 class TCA8418KeyboardInputDriver : public I2CKeyboardInputDriver
@@ -61,6 +80,8 @@ class TLoraPagerKeyboardInputDriver : public TCA8418KeyboardInputDriver
     static void setJapaneseImeTarget(lv_obj_t *textarea);
     TLoraPagerKeyboardInputDriver(uint8_t address);
     void init(void) override;
+    bool supportsKeyboardBacklight(void) const override { return true; }
+    void applyKeyboardBacklightLevel(uint8_t level) override;
     void readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data) override;
     virtual ~TLoraPagerKeyboardInputDriver(void) {}
 };

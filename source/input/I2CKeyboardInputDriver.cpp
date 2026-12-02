@@ -15,6 +15,10 @@
 #include <Wire.h>
 #ifdef ARDUINO_ARCH_ESP32
 #include <esp32-hal-i2c.h>
+#include <esp32-hal-ledc.h>
+#if __has_include(<esp_arduino_version.h>)
+#include <esp_arduino_version.h>
+#endif
 #endif
 
 // for use with input policy processing
@@ -24,7 +28,98 @@ static std::shared_ptr<input_policy::IUICommandDispatcher> commandDispatcher;
 
 I2CKeyboardInputDriver::KeyboardList I2CKeyboardInputDriver::i2cKeyboardList;
 
+namespace
+{
+KeyboardBacklightState keyboardBacklightState;
+bool keyboardBacklightDirty = false;
+
+void applyKeyboardBacklightToDrivers(uint8_t level)
+{
+    for (auto &keyboardDef : I2CKeyboardInputDriver::getI2CKeyboardList()) {
+        if (keyboardDef && keyboardDef->driver && keyboardDef->driver->supportsKeyboardBacklight()) {
+            keyboardDef->driver->applyKeyboardBacklightLevel(level);
+        }
+    }
+}
+} // namespace
+
 I2CKeyboardInputDriver::I2CKeyboardInputDriver(void) {}
+
+bool I2CKeyboardInputDriver::hasKeyboardBacklight(void)
+{
+    for (const auto &keyboardDef : i2cKeyboardList) {
+        if (keyboardDef && keyboardDef->driver && keyboardDef->driver->supportsKeyboardBacklight())
+            return true;
+    }
+    return false;
+}
+
+bool I2CKeyboardInputDriver::isKeyboardBacklightSyncEnabled(void)
+{
+    return keyboardBacklightState.syncWithDisplay();
+}
+
+uint8_t I2CKeyboardInputDriver::getKeyboardBacklightLevel(void)
+{
+    return keyboardBacklightState.effectiveLevel();
+}
+
+void I2CKeyboardInputDriver::loadKeyboardBacklightConfig(const uint8_t *data, size_t size)
+{
+    if (!keyboardBacklightState.deserialize(data, size)) {
+        keyboardBacklightState.load(false, KeyboardBacklightState::levelHigh);
+    }
+    keyboardBacklightDirty = false;
+    applyKeyboardBacklightToDrivers(keyboardBacklightState.effectiveLevel());
+}
+
+void I2CKeyboardInputDriver::setKeyboardBacklightSync(bool enabled)
+{
+    if (keyboardBacklightState.setSyncWithDisplay(enabled)) {
+        keyboardBacklightDirty = true;
+    }
+    applyKeyboardBacklightToDrivers(keyboardBacklightState.effectiveLevel());
+}
+
+void I2CKeyboardInputDriver::setKeyboardBacklightPreview(bool enabled)
+{
+    keyboardBacklightState.setPreview(enabled);
+    applyKeyboardBacklightToDrivers(keyboardBacklightState.effectiveLevel());
+}
+
+void I2CKeyboardInputDriver::cancelKeyboardBacklightPreview(void)
+{
+    keyboardBacklightState.cancelPreview();
+    applyKeyboardBacklightToDrivers(keyboardBacklightState.effectiveLevel());
+}
+
+void I2CKeyboardInputDriver::cycleKeyboardBacklight(void)
+{
+    if (keyboardBacklightState.cycleManual()) {
+        keyboardBacklightDirty = true;
+    }
+    const uint8_t level = keyboardBacklightState.effectiveLevel();
+    ILOG_DEBUG("Keyboard backlight level: %u", static_cast<unsigned int>(level));
+    applyKeyboardBacklightToDrivers(level);
+}
+
+void I2CKeyboardInputDriver::setKeyboardBacklightDisplayOn(bool on)
+{
+    const bool wasOn = keyboardBacklightState.isDisplayOn();
+    keyboardBacklightState.setDisplayOn(on);
+    if (!on || wasOn != on) {
+        applyKeyboardBacklightToDrivers(keyboardBacklightState.effectiveLevel());
+    }
+}
+
+bool I2CKeyboardInputDriver::consumeKeyboardBacklightDirty(uint8_t (&out)[KeyboardBacklightState::serializedSize])
+{
+    if (!keyboardBacklightDirty)
+        return false;
+    keyboardBacklightDirty = false;
+    keyboardBacklightState.serialize(out);
+    return true;
+}
 
 void I2CKeyboardInputDriver::init(void)
 {
@@ -61,9 +156,22 @@ void I2CKeyboardInputDriver::keyboard_read(lv_indev_t *indev, lv_indev_data_t *d
 
 // ---------- TDeckKeyboardInputDriver Implementation ----------
 
-TDeckKeyboardInputDriver::TDeckKeyboardInputDriver(uint8_t address)
+TDeckKeyboardInputDriver::TDeckKeyboardInputDriver(uint8_t address) : i2cAddress(address)
 {
     registerI2CKeyboard(this, "T-Deck Keyboard", address);
+}
+
+void TDeckKeyboardInputDriver::applyKeyboardBacklightLevel(uint8_t level)
+{
+    static constexpr uint8_t kTDeckBacklightCmd = 0x01;
+    const uint8_t cmd[2] = {kTDeckBacklightCmd, level};
+#ifdef ARDUINO_ARCH_ESP32
+    (void)i2cWrite(0, i2cAddress, cmd, sizeof(cmd), 50);
+#else
+    Wire.beginTransmission(i2cAddress);
+    Wire.write(cmd, sizeof(cmd));
+    Wire.endTransmission(true);
+#endif
 }
 
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
@@ -255,11 +363,41 @@ void TLoraPagerKeyboardInputDriver::setJapaneseImeTarget(lv_obj_t *textarea)
 }
 #endif
 
+namespace
+{
+#ifdef ARDUINO_ARCH_ESP32
+constexpr uint8_t kPagerBacklightPin =
+#ifdef KB_BL_PIN
+    KB_BL_PIN;
+#else
+    46;
+#endif
+constexpr uint32_t kPagerBacklightFreq = 1000;
+constexpr uint8_t kPagerBacklightBits = 8;
+#if !defined(ESP_ARDUINO_VERSION) || ESP_ARDUINO_VERSION < ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+constexpr uint8_t kPagerBacklightChannel = 4;
+#endif
+bool pagerBacklightAttached = false;
+#endif
+} // namespace
+
 TLoraPagerKeyboardInputDriver::TLoraPagerKeyboardInputDriver(uint8_t address) : TCA8418KeyboardInputDriver(address) {}
 
 void TLoraPagerKeyboardInputDriver::init(void)
 {
     I2CKeyboardInputDriver::init();
+#ifdef ARDUINO_ARCH_ESP32
+    pinMode(kPagerBacklightPin, OUTPUT);
+    digitalWrite(kPagerBacklightPin, LOW);
+#if defined(ESP_ARDUINO_VERSION) && ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    pagerBacklightAttached = ledcAttach(kPagerBacklightPin, kPagerBacklightFreq, kPagerBacklightBits);
+#else
+    ledcSetup(kPagerBacklightChannel, kPagerBacklightFreq, kPagerBacklightBits);
+    ledcAttachPin(kPagerBacklightPin, kPagerBacklightChannel);
+    pagerBacklightAttached = true;
+#endif
+    applyKeyboardBacklightLevel(KeyboardBacklightState::levelOff);
+#endif
     pagerKeyboardWriteRegister(0x34, 0x23, 0x00);
     pagerKeyboardWriteRegister(0x34, 0x24, 0x00);
     pagerKeyboardWriteRegister(0x34, 0x25, 0x00);
@@ -282,6 +420,23 @@ void TLoraPagerKeyboardInputDriver::init(void)
         pagerKeyboardReadRegister(0x34, 0x04);
     pagerKeyboardWriteRegister(0x34, 0x02, 0x03);
     pagerKeyboardWriteRegister(0x34, 0x01, 0x01); // CFG_KE_IEN: assert KB_INT on key events
+}
+
+void TLoraPagerKeyboardInputDriver::applyKeyboardBacklightLevel(uint8_t level)
+{
+#ifdef ARDUINO_ARCH_ESP32
+    if (!pagerBacklightAttached) {
+        digitalWrite(kPagerBacklightPin, level > 0 ? HIGH : LOW);
+        return;
+    }
+#if defined(ESP_ARDUINO_VERSION) && ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    ledcWrite(kPagerBacklightPin, level);
+#else
+    ledcWrite(kPagerBacklightChannel, level);
+#endif
+#else
+    (void)level;
+#endif
 }
 
 void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *indev, lv_indev_data_t *data)
@@ -390,6 +545,14 @@ void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *in
             }
         } else if (keyIndex < 31) {
             uint8_t mapIndex = (pagerKeyboardModifiers & 0x02) ? 2 : ((pagerKeyboardModifiers & 0x01) ? 1 : 0);
+            if (keyIndex == 30 && mapIndex == 1) {
+                pagerKeyboardModifiers = 0;
+                pagerFunctionModifierActive = false;
+                I2CKeyboardInputDriver::cycleKeyboardBacklight();
+                if (count == 0)
+                    pagerKeyboardWriteRegister(address, 0x02, 0x01);
+                continue;
+            }
             if (pinMatrix && mapIndex == 0 && keyIndex < 10)
                 mapIndex = 2; // Direct 1..9, 0 digit entry on the lock screen PIN pad.
             keyValue = static_cast<uint8_t>(pagerKeyboardMap[keyIndex][mapIndex]);

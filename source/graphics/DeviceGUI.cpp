@@ -615,6 +615,7 @@ DeviceGUI::~DeviceGUI()
 
 void DeviceGUI::prepareSleep(void)
 {
+    I2CKeyboardInputDriver::setKeyboardBacklightDisplayOn(false);
     if (inputdriver)
         inputdriver->prepareSleep();
 }
