@@ -54,6 +54,7 @@ extern void pagerSetActiveMenuButton(lv_obj_t *button);
 #include "util/ILog.h"
 #include "util/ISpiLock.h"
 #include "util/KeyFingerprint.h"
+#include "util/TextSanitizer.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -270,6 +271,15 @@ void saveKeyboardBacklightPrefsIfDirty()
     if (File file = fileSystem.open(kbBacklightPrefsPath, FILE_WRITE)) {
         file.write(buf, sizeof(buf));
         file.close();
+    }
+}
+
+void onTextareaInsertFilter(lv_event_t *e)
+{
+    const auto *txt = static_cast<const char *>(lv_event_get_param(e));
+    const bool allowNewlineMarker = lv_event_get_user_data(e) != nullptr;
+    if (!TextSanitizer::shouldAllowTextareaInsert(txt, allowNewlineMarker)) {
+        lv_textarea_set_insert_replace(lv_event_get_current_target_obj(e), "");
     }
 }
 } // namespace
@@ -1856,6 +1866,17 @@ void TFTView_320x240::apply_hotfix(void)
     lv_obj_add_event_cb(objects.tab_page_highlight, ui_event_tab_page, LV_EVENT_KEY, NULL);
     DropdownKeyNavigation::attach(objects.main_screen);
     DiacriticRotation::attach(objects.main_screen);
+    lv_obj_tree_walk(
+        objects.main_screen,
+        [](lv_obj_t *object, void *) -> lv_obj_tree_walk_res_t {
+            if (lv_obj_check_type(object, &lv_textarea_class)) {
+                lv_obj_remove_event_cb(object, onTextareaInsertFilter);
+                void *allowNewlineMarker = (object == objects.message_input_area) ? reinterpret_cast<void *>(1) : nullptr;
+                lv_obj_add_event_cb(object, onTextareaInsertFilter, LV_EVENT_INSERT, allowNewlineMarker);
+            }
+            return LV_OBJ_TREE_WALK_NEXT;
+        },
+        nullptr);
     // add key navigation for scrollable detail/info panels
     lv_group_add_obj(defaultPanelGroup, objects.settings_about_panel);
     lv_group_add_obj(defaultPanelGroup, objects.tools_statistics_panel);
@@ -7472,6 +7493,10 @@ void TFTView_320x240::showUserWidget(UserWidgetFunc createWidget)
 
 void TFTView_320x240::handleAddMessage(char *msg)
 {
+    if (TextSanitizer::sanitizeOutgoingMessage(msg) == 0) {
+        return;
+    }
+
     // retrieve nodeNum + channel from activeMsgContainer
     uint32_t to = UINT32_MAX;
     uint8_t ch = 0;
@@ -7500,11 +7525,6 @@ void TFTView_320x240::handleAddMessage(char *msg)
         // trial: hoplimit optimization for direct text messages
         hopLimit = nodeHopLimit(to, db.config.lora.hop_limit);
     }
-
-    // tweak to allow multiple lines in single line text area
-    for (int i = 0; i < strlen(msg); i++)
-        if (msg[i] == CR_REPLACEMENT)
-            msg[i] = '\n';
 
     addMessage(activeMsgContainer, actTime, requestId, msg, LogMessage::eNone);
     controller->sendTextMessage(to, ch, hopLimit, actTime, requestId, usePkc, msg);
