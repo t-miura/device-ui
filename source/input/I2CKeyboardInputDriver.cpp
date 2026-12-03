@@ -538,6 +538,13 @@ void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *in
                 if (pagerHandleBack(indev))
                     continue;
 #endif
+                if (!focused) {
+                    if (lv_obj_t *screen = lv_screen_active()) {
+                        uint32_t escKey = LV_KEY_ESC;
+                        lv_obj_send_event(screen, LV_EVENT_KEY, &escKey);
+                    }
+                    continue;
+                }
                 keyValue = LV_KEY_ESC;
                 singleShot = true;
             } else {

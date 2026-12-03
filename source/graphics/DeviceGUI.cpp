@@ -299,11 +299,13 @@ bool pagerHandleBack(lv_indev_t *indev)
             return true;
         }
         if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
+            uint32_t escKey = LV_KEY_ESC;
+            lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, &escKey);
             return true;
         }
         if (objects.msg_restore_panel && !lv_obj_has_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+            uint32_t escKey = LV_KEY_ESC;
+            lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, &escKey);
             return true;
         }
         if (objects.home_show_qr_panel && !lv_obj_has_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
@@ -373,28 +375,7 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
         return false;
     }
 
-    lv_obj_t *scrollPanel = nullptr;
-    if (!lv_obj_has_flag(objects.settings_about_panel, LV_OBJ_FLAG_HIDDEN))
-        scrollPanel = objects.settings_about_panel;
-    else if (!lv_obj_has_flag(objects.tools_statistics_panel, LV_OBJ_FLAG_HIDDEN))
-        scrollPanel = objects.tools_statistics_panel;
-    else if (!lv_obj_has_flag(objects.tools_packet_log_panel, LV_OBJ_FLAG_HIDDEN))
-        scrollPanel = objects.tools_packet_log_panel;
-    else if (objects.node_details_panel && !lv_obj_has_flag(objects.node_details_panel, LV_OBJ_FLAG_HIDDEN))
-        scrollPanel = objects.node_details_panel;
-    if (scrollPanel) {
-        for (int16_t step = 0; step < abs(diff); ++step)
-            lv_obj_scroll_by_bounded(scrollPanel, 0, diff > 0 ? -80 : 80, LV_ANIM_ON);
-        return true;
-    }
-
-    if (pagerMoveMapFocus(group, diff))
-        return true;
-
-    if (pagerMoveNodeFocus(group, diff))
-        return true;
-
-    if (pagerMenuButtonIndex(lv_group_get_focused(group)) >= 0) {
+    if (pagerMenuButtonIndex(focused) >= 0) {
         lv_group_set_editing(group, false);
         while (diff > 0) {
             pagerFocusMenuStep(group, 1);
@@ -406,6 +387,29 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
         }
         return true;
     }
+
+    lv_obj_t *scrollPanel = nullptr;
+    if (lv_screen_active() == objects.main_screen) {
+        if (!lv_obj_has_flag(objects.settings_about_panel, LV_OBJ_FLAG_HIDDEN))
+            scrollPanel = objects.settings_about_panel;
+        else if (!lv_obj_has_flag(objects.tools_statistics_panel, LV_OBJ_FLAG_HIDDEN))
+            scrollPanel = objects.tools_statistics_panel;
+        else if (!lv_obj_has_flag(objects.tools_packet_log_panel, LV_OBJ_FLAG_HIDDEN))
+            scrollPanel = objects.tools_packet_log_panel;
+        else if (objects.node_details_panel && !lv_obj_has_flag(objects.node_details_panel, LV_OBJ_FLAG_HIDDEN))
+            scrollPanel = objects.node_details_panel;
+    }
+    if (scrollPanel) {
+        for (int16_t step = 0; step < abs(diff); ++step)
+            lv_obj_scroll_by_bounded(scrollPanel, 0, diff > 0 ? -80 : 80, LV_ANIM_ON);
+        return true;
+    }
+
+    if (pagerMoveMapFocus(group, diff))
+        return true;
+
+    if (pagerMoveNodeFocus(group, diff))
+        return true;
 
     if (lv_group_get_editing(group))
         return false;
@@ -473,11 +477,16 @@ class PagerRotaryInputDriver final : public InputDriver
         lv_group_t *group = indev ? lv_indev_get_group(indev) : nullptr;
         if (buttonPressed && !suppressEncoderClick && pagerFunctionModifierActive) {
             pagerClearFunctionModifier();
-            if (!pagerHandleBack(indev) && group) {
-                lv_group_send_data(group, LV_KEY_ESC);
-                lv_obj_t *target = lv_group_get_focused(group);
-                if (target)
-                    lv_obj_send_event(target, LV_EVENT_CANCEL, indev);
+            if (!pagerHandleBack(indev)) {
+                lv_obj_t *target = group ? lv_group_get_focused(group) : nullptr;
+                if (target) {
+                    lv_group_send_data(group, LV_KEY_ESC);
+                    if (lv_group_get_focused(group) == target)
+                        lv_obj_send_event(target, LV_EVENT_CANCEL, indev);
+                } else if (lv_obj_t *screen = lv_screen_active()) {
+                    uint32_t escKey = LV_KEY_ESC;
+                    lv_obj_send_event(screen, LV_EVENT_KEY, &escKey);
+                }
             }
             suppressEncoderClick = true;
         }

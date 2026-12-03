@@ -23,6 +23,7 @@
 #include "graphics/map/TileProvider.h"
 #include "graphics/map/URLService.h"
 #include "graphics/view/TFT/DropdownKeyNavigation.h"
+#include "graphics/view/TFT/KeyBubbleNavigation.h"
 #include "graphics/view/TFT/NavigationPanelLayout.h"
 #include "graphics/view/TFT/TFTView_Debug.h"
 #include "graphics/view/TFT/TextareaEditContext.h"
@@ -451,26 +452,7 @@ static void clearFocusKeyOnPointerPress(lv_event_t *e)
 // first visible and enabled widget below root that belongs to group
 static lv_obj_t *firstFocusable(lv_obj_t *root, lv_group_t *group)
 {
-    struct Search {
-        lv_group_t *group;
-        lv_obj_t *found;
-    } search{group, nullptr};
-    if (!root)
-        return nullptr;
-    lv_obj_tree_walk(
-        root,
-        [](lv_obj_t *obj, void *user) -> lv_obj_tree_walk_res_t {
-            auto *s = static_cast<Search *>(user);
-            if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN))
-                return LV_OBJ_TREE_WALK_SKIP_CHILDREN;
-            if (lv_obj_get_group(obj) == s->group && !lv_obj_has_state(obj, LV_STATE_DISABLED)) {
-                s->found = obj;
-                return LV_OBJ_TREE_WALK_END;
-            }
-            return LV_OBJ_TREE_WALK_NEXT;
-        },
-        &search);
-    return search.found;
+    return KeyBubbleNavigation::firstFocusable(root, group);
 }
 
 static bool isInside(const lv_obj_t *obj, const lv_obj_t *ancestor)
@@ -484,16 +466,7 @@ static bool isInside(const lv_obj_t *obj, const lv_obj_t *ancestor)
 
 static bool isFocusableInside(const lv_obj_t *obj, const lv_obj_t *ancestor, const lv_group_t *group)
 {
-    if (!obj || !ancestor || !group || lv_obj_get_group(obj) != group)
-        return false;
-    bool seenAncestor = false;
-    for (const lv_obj_t *cur = obj; cur; cur = lv_obj_get_parent(cur)) {
-        if (lv_obj_has_flag(cur, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(cur, LV_STATE_DISABLED))
-            return false;
-        if (cur == ancestor)
-            seenAncestor = true;
-    }
-    return seenAncestor;
+    return KeyBubbleNavigation::isFocusableInside(obj, ancestor, group);
 }
 
 // Bubbled scroll events toggle LV_STATE_SCROLLED on every ancestor up to the screen, and LVGL answers
@@ -1299,6 +1272,58 @@ void TFTView_320x240::restoreActivePanelFocus(void)
     }
 }
 
+bool TFTView_320x240::returnToParentPanel(void)
+{
+    uint32_t targetTab = 0;
+    lv_obj_t *targetButton = nullptr;
+
+    if (activePanel == objects.mesh_detector_panel) {
+        targetTab = 1;
+        targetButton = objects.tools_mesh_detector_button;
+    } else if (activePanel == objects.signal_scanner_panel) {
+        targetTab = 1;
+        targetButton = objects.tools_signal_scanner_button;
+    } else if (activePanel == objects.trace_route_panel) {
+        targetTab = 1;
+        targetButton = objects.tools_trace_route_button;
+    } else if (activePanel == objects.node_details_panel) {
+        targetTab = 1;
+        targetButton = objects.tools_neighbors_button;
+    } else if (activePanel == objects.tools_statistics_panel) {
+        targetTab = 1;
+        targetButton = objects.tools_statistics_button;
+    } else if (activePanel == objects.tools_packet_log_panel) {
+        targetTab = 1;
+        targetButton = objects.tools_packet_log_button;
+    } else if (activePanel == objects.settings_about_panel) {
+        targetTab = 0;
+        targetButton = objects.basic_settings_about_button;
+    } else {
+        return false;
+    }
+
+    if (objects.controller_tab_view) {
+        lv_tabview_set_active(objects.controller_tab_view, targetTab, LV_ANIM_OFF);
+    }
+    showActivePanel(objects.settings_button, objects.controller_panel, objects.top_settings_panel);
+
+    if (targetTab == 0 && objects.tab_page_basic_settings &&
+        lv_obj_has_flag(objects.tab_page_basic_settings, LV_OBJ_FLAG_HIDDEN)) {
+        setInputGroup(groups.mainButtons);
+        focusGroupObject(groups.mainButtons, objects.settings_button);
+        return true;
+    }
+
+    setPanelInputContext();
+    setInputGroup(defaultPanelGroup, false);
+    if (targetButton && isFocusableInside(targetButton, objects.controller_panel, defaultPanelGroup)) {
+        focusGroupObject(defaultPanelGroup, targetButton);
+    } else {
+        setGroupFocus(objects.controller_panel);
+    }
+    return true;
+}
+
 /**
  * @brief switch active button, panel and top panel without touching input group and focus
  */
@@ -1319,6 +1344,15 @@ void TFTView_320x240::showActivePanel(lv_obj_t *b, lv_obj_t *p, lv_obj_t *tp)
         if (activePanel == objects.nodes_panel) {
             lv_obj_add_flag(objects.nodes_panel, LV_OBJ_FLAG_HIDDEN);
             virtualNodeListInputVisibilityKnown = false;
+            if (p != objects.nodes_panel) {
+                if (chooseNodeSignalScanner) {
+                    chooseNodeSignalScanner = false;
+                    lv_dropdown_set_selected(objects.nodes_filter_hops_dropdown, selectedHops);
+                    updateNodesFiltered(true);
+                    updateNodesStatus();
+                }
+                chooseNodeTraceRoute = false;
+            }
         }
         if (activePanel == objects.messages_panel) {
             lv_group_set_wrap(defaultPanelGroup, defaultPanelGroupWrapBeforeChat);
@@ -1535,37 +1569,9 @@ static void pagerApplyInsetFocus(lv_obj_t *obj)
     }
 }
 
-static void pagerScrollPanelKey(lv_event_t *e)
-{
-    const void *param = lv_event_get_param(e);
-    lv_obj_t *target = static_cast<lv_obj_t *>(lv_event_get_target(e));
-    if (!param || !target || lv_obj_check_type(target, &lv_textarea_class))
-        return;
-
-    const uint32_t key = *static_cast<const uint32_t *>(param);
-    lv_obj_t *panel = target;
-    while (panel && panel != objects.settings_about_panel && panel != objects.tools_statistics_panel &&
-           panel != objects.tools_packet_log_panel)
-        panel = lv_obj_get_parent(panel);
-    if (!panel)
-        return;
-
-    if (key == LV_KEY_DOWN)
-        lv_obj_scroll_by_bounded(panel, 0, -80, LV_ANIM_ON);
-    else if (key == LV_KEY_UP)
-        lv_obj_scroll_by_bounded(panel, 0, 80, LV_ANIM_ON);
-    else if (key == LV_KEY_ESC || key == LV_KEY_LEFT)
-        lv_obj_send_event(objects.settings_button, LV_EVENT_CLICKED, nullptr);
-    else
-        return;
-    lv_event_stop_processing(e);
-}
-
 static lv_obj_tree_walk_res_t pagerApplyInsetFocusWalk(lv_obj_t *obj, void *)
 {
     pagerApplyInsetFocus(obj);
-    if (obj)
-        lv_obj_add_event_cb(obj, pagerScrollPanelKey, LV_EVENT_KEY, nullptr);
     return LV_OBJ_TREE_WALK_NEXT;
 }
 
@@ -1573,8 +1579,6 @@ static void pagerApplyInsetFocusChildCreated(lv_event_t *e)
 {
     lv_obj_t *obj = static_cast<lv_obj_t *>(lv_event_get_param(e));
     pagerApplyInsetFocus(obj);
-    if (obj)
-        lv_obj_add_event_cb(obj, pagerScrollPanelKey, LV_EVENT_KEY, nullptr);
 }
 
 static lv_obj_tree_walk_res_t pagerApplyScrollOnFocusWalk(lv_obj_t *obj, void *data)
@@ -1615,6 +1619,9 @@ void TFTView_320x240::apply_hotfix(void)
     pagerApplyScrollOnFocus(objects.settings_channel_panel);
     pagerApplyScrollOnFocus(objects.tab_page_basic_settings);
     pagerApplyScrollOnFocus(objects.tab_page_tools);
+    pagerApplyScrollOnFocus(objects.trace_route_panel);
+    pagerApplyScrollOnFocus(objects.node_options_panel);
+    pagerApplyScrollOnFocus(ui_AdvancedSettingsPanel);
     if (lv_group_t *group = lv_group_get_default()) {
         lv_obj_t *mapButtons[] = {objects.gps_lock_button,    objects.zoom_in_button,    objects.zoom_out_button,
                                   objects.arrow_up_button,    objects.arrow_left_button, objects.nav_button,
@@ -1693,6 +1700,11 @@ void TFTView_320x240::apply_hotfix(void)
             lv_group_set_focus_cb(defaultPanelGroup, TFTView_Debug::ui_group_focus_debug_cb);
 #endif
         }
+
+        // Ensure every panel, nested container, OK/Cancel wrapper, and tabview chrome on main_screen
+        // (and the boot reboot dialog) bubbles LV_EVENT_KEY up to the screen handler.
+        KeyBubbleNavigation::enableKeyBubbling(objects.main_screen, objects.keyboard);
+        KeyBubbleNavigation::enableSubtreeBubbling(objects.reboot_panel);
     } else {
         // bubbling is only needed for key navigation; gesture-related bubbles are re-added below
         auto clearEventBubble = [](lv_obj_t *obj, void *) -> lv_obj_tree_walk_res_t {
@@ -1921,9 +1933,10 @@ void TFTView_320x240::apply_hotfix(void)
     lv_table_set_cell_value(objects.statistics_table, 0, 5, "Nbr");
     lv_table_set_cell_value(objects.statistics_table, 0, 6, "All");
 
-    // remove signal scanner sliders from focus group
+    // remove signal scanner sliders and read-only statistics table from focus group
     lv_group_remove_obj(objects.rssi_slider);
     lv_group_remove_obj(objects.snr_slider);
+    lv_group_remove_obj(objects.statistics_table);
 
     // transform checkbox into radio button
     static lv_style_t style_radio;
@@ -2148,6 +2161,8 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.settings_wifi_password_textarea, ui_event_textarea_edit_mode, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.setup_user_short_textarea, ui_event_textarea_edit_mode, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.setup_user_long_textarea, ui_event_textarea_edit_mode, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(objects.home_ftp_password_text_area, ui_event_textarea_edit_mode, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(objects.map_url_textarea, ui_event_textarea_edit_mode, LV_EVENT_ALL, NULL);
 
     // basic settings buttons
     lv_obj_add_event_cb(objects.basic_settings_user_button, ui_event_user_button, LV_EVENT_CLICKED, NULL);
@@ -2579,11 +2594,13 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
             }
             if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
                 lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
+                THIS->restoreActivePanelFocus();
                 lv_event_stop_processing(e);
                 return;
             }
             if (objects.msg_restore_panel && !lv_obj_has_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN)) {
                 lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+                THIS->restoreActivePanelFocus();
                 lv_event_stop_processing(e);
                 return;
             }
@@ -2649,13 +2666,17 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
             return;
         }
 
-        // Handle ESC/LEFT/BACKSPACE to return to main menu from any right panel.
-        if (c == LV_KEY_ESC || c == LV_KEY_LEFT || c == LV_KEY_BACKSPACE) {
+        // Handle ESC/LEFT/BACKSPACE to return to parent menu (e.g. Tools tab) or main menu rail.
+        if (lv_screen_active() == objects.main_screen && (c == LV_KEY_ESC || c == LV_KEY_LEFT || c == LV_KEY_BACKSPACE)) {
             // Clean up any overlays (keyboard, QR code, popups, settings dialogs) before returning to menu
             THIS->cleanupAllOverlays();
+            if (THIS->returnToParentPanel()) {
+                lv_event_stop_processing(e);
+                return;
+            }
             THIS->setInputGroup(groups.mainButtons);
             lv_obj_t *target = THIS->lastMainButton ? THIS->lastMainButton : objects.home_button;
-            lv_group_focus_obj(target);
+            THIS->focusGroupObject(groups.mainButtons, target);
             lv_event_stop_processing(e); // Stop propagation so panel buttons don't see it
             return;
         }
@@ -2669,7 +2690,9 @@ void TFTView_320x240::ui_event_ScreenKey(lv_event_t *e)
 void TFTView_320x240::ui_event_tab_page(lv_event_t *e)
 {
     uint32_t key = lv_event_get_key(e);
-    if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT || key == LV_KEY_ESC) {
+    lv_obj_t *target = lv_event_get_target_obj(e);
+    const bool isTextarea = target && lv_obj_check_type(target, &lv_textarea_class);
+    if (key == LV_KEY_LEFT || key == LV_KEY_RIGHT || key == LV_KEY_ESC || (key == LV_KEY_BACKSPACE && !isTextarea)) {
         lv_event_stop_processing(e);
         lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, lv_event_get_param(e));
     }
@@ -2767,7 +2790,7 @@ void TFTView_320x240::ui_event_ButtonPanel(lv_event_t *e)
 
 void TFTView_320x240::ui_event_scroll_panel(lv_event_t *e)
 {
-    lv_obj_t *panel = (lv_obj_t *)lv_event_get_target(e);
+    lv_obj_t *panel = lv_event_get_current_target_obj(e);
     uint32_t key = lv_event_get_key(e);
 
     lv_indev_t *indev = lv_indev_active();
@@ -2786,11 +2809,17 @@ void TFTView_320x240::ui_event_scroll_panel(lv_event_t *e)
     }
     if (key == LV_KEY_DOWN) {
         lv_obj_scroll_by_bounded(panel, 0, -scroll_step, LV_ANIM_ON);
+        lv_event_stop_processing(e);
+        return;
     } else if (key == LV_KEY_UP) {
         lv_obj_scroll_by_bounded(panel, 0, scroll_step, LV_ANIM_ON);
+        lv_event_stop_processing(e);
+        return;
     }
     if (key == LV_KEY_ESC || key == LV_KEY_BACKSPACE || key == LV_KEY_LEFT) {
-        THIS->ui_set_active(objects.settings_button, objects.controller_panel, objects.top_settings_panel);
+        if (!THIS->returnToParentPanel()) {
+            THIS->ui_set_active(objects.settings_button, objects.controller_panel, objects.top_settings_panel);
+        }
         lv_event_stop_processing(e);
         return;
     }
@@ -3303,6 +3332,9 @@ void TFTView_320x240::ui_event_MsgPopupButton(lv_event_t *e)
         return;
     }
     lv_obj_t *target = lv_event_get_target_obj(e);
+    if (target != lv_event_get_current_target_obj(e)) {
+        return;
+    }
     if (target == objects.msg_popup_panel) {
         THIS->hideMessagePopup();
         THIS->restoreActivePanelFocus();
@@ -3330,7 +3362,10 @@ void TFTView_320x240::ui_event_MsgPopupButton(lv_event_t *e)
  */
 void TFTView_320x240::ui_event_MsgRestoreButton(lv_event_t *e)
 {
+    if (e && lv_event_get_target_obj(e) != lv_event_get_current_target_obj(e))
+        return;
     lv_obj_add_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+    THIS->restoreActivePanelFocus();
 }
 
 void TFTView_320x240::ui_event_EnvelopeButton(lv_event_t *e)
@@ -3339,6 +3374,7 @@ void TFTView_320x240::ui_event_EnvelopeButton(lv_event_t *e)
     if (event_code == LV_EVENT_CLICKED) {
         if (!THIS->messagesRestored) {
             lv_obj_remove_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN);
+            lv_group_focus_obj(objects.msg_restore_button);
             return;
         }
         if (THIS->configComplete)
@@ -3348,7 +3384,10 @@ void TFTView_320x240::ui_event_EnvelopeButton(lv_event_t *e)
 
 void TFTView_320x240::ui_event_AlertButton(lv_event_t *e)
 {
+    if (e && lv_event_get_target_obj(e) != lv_event_get_current_target_obj(e))
+        return;
     lv_obj_add_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN);
+    THIS->restoreActivePanelFocus();
 }
 
 void TFTView_320x240::ui_event_OnlineNodesButton(lv_event_t *e)
@@ -3765,8 +3804,13 @@ void TFTView_320x240::ui_event_QrButton(lv_event_t *e)
 void TFTView_320x240::ui_event_CancelQrButton(lv_event_t *e)
 {
     lv_obj_add_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_delete(THIS->qr);
-    THIS->qr = nullptr;
+    if (THIS->qr) {
+        lv_obj_delete(THIS->qr);
+        THIS->qr = nullptr;
+    }
+    if (THIS->activePanel == objects.home_panel) {
+        THIS->focusGroupObject(THIS->defaultPanelGroup, objects.home_qr_button);
+    }
 }
 
 void TFTView_320x240::ui_event_BlankScreenButton(lv_event_t *e)
@@ -4789,8 +4833,15 @@ void TFTView_320x240::ui_event_qr_code(lv_event_t *e)
     lv_obj_remove_state(objects.keyboard_button_3, LV_STATE_DISABLED);
     lv_obj_remove_state(objects.keyboard_button_4, LV_STATE_DISABLED);
     lv_obj_add_flag(objects.settings_modify_channel_qr_panel, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_delete(THIS->qr);
-    THIS->qr = nullptr;
+    if (THIS->qr) {
+        lv_obj_delete(THIS->qr);
+        THIS->qr = nullptr;
+    }
+    if (THIS->activeSettings == eModifyChannel) {
+        lv_obj_t *target = firstFocusable(objects.settings_modify_channel_panel, THIS->defaultPanelGroup);
+        if (target)
+            THIS->focusGroupObject(THIS->defaultPanelGroup, target);
+    }
 }
 
 void TFTView_320x240::ui_event_delete_channel(lv_event_t *e)
@@ -6974,7 +7025,8 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
             }
             THIS->enablePanel(objects.home_panel);
             lv_obj_add_flag(objects.settings_wifi_panel, LV_OBJ_FLAG_HIDDEN);
-            lv_group_focus_obj(objects.basic_settings_wifi_button);
+            lv_group_focus_obj(THIS->activePanel == objects.home_panel ? objects.home_wlan_button
+                                                                       : objects.basic_settings_wifi_button);
             break;
         }
         case eLanguage: {
@@ -7038,6 +7090,7 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
             lv_snprintf(buf, 40, _("Lock: %s/%s"), screenLock ? _("on") : _("off"), settingsLock ? _("on") : _("off"));
             lv_label_set_text(objects.basic_settings_screen_lock_label, buf);
             lv_obj_add_flag(objects.settings_screen_lock_panel, LV_OBJ_FLAG_HIDDEN);
+            lv_group_focus_obj(objects.basic_settings_screen_lock_button);
 
             break;
         }
@@ -7280,7 +7333,6 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
         case TFTView_320x240::eSetup: {
             THIS->ui_set_active(objects.home_button, objects.home_panel, objects.top_panel);
             // lv_obj_add_flag(objects.initial_setup_panel, LV_OBJ_FLAG_HIDDEN);
-            lv_group_focus_obj(objects.home_button);
             break;
         }
         case TFTView_320x240::eUsername: {
@@ -7312,7 +7364,8 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
         case TFTView_320x240::eWifi: {
             lv_obj_add_flag(objects.settings_wifi_panel, LV_OBJ_FLAG_HIDDEN);
             THIS->enablePanel(objects.home_panel);
-            lv_group_focus_obj(objects.home_wlan_button);
+            lv_group_focus_obj(THIS->activePanel == objects.home_panel ? objects.home_wlan_button
+                                                                       : objects.basic_settings_wifi_button);
             break;
         }
         case TFTView_320x240::eLanguage: {
@@ -8484,6 +8537,12 @@ void TFTView_320x240::handleResponse(uint32_t from, uint32_t id, const meshtasti
 
     // route contains only intermediate nodes, so add our node
     addNodeToTraceRoute(ownNode, objects.trace_route_panel);
+
+    if (activePanel == objects.trace_route_panel && defaultPanelGroup &&
+        !isFocusableInside(lv_group_get_focused(defaultPanelGroup), objects.trace_route_panel, defaultPanelGroup)) {
+        if (lv_obj_t *target = firstFocusable(objects.trace_route_panel, defaultPanelGroup))
+            focusGroupObject(defaultPanelGroup, target);
+    }
 }
 
 void TFTView_320x240::addNodeToTraceRoute(uint32_t nodeNum, lv_obj_t *panel)
@@ -8496,6 +8555,8 @@ void TFTView_320x240::addNodeToTraceRoute(uint32_t nodeNum, lv_obj_t *panel)
     // objects.trace_route_to_button = btn;
     lv_obj_set_pos(btn, 0, 0);
     lv_obj_set_size(btn, LV_PCT(100), 38);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     add_style_settings_button_style(btn);
     lv_obj_set_style_align(btn, LV_ALIGN_TOP_MID, LV_PART_MAIN);
     lv_obj_set_style_pad_top(btn, 0, LV_PART_MAIN);
@@ -8551,6 +8612,9 @@ void TFTView_320x240::addNodeToTraceRoute(uint32_t nodeNum, lv_obj_t *panel)
             lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT,
                                         (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DEFAULT);
         }
+    }
+    if (!displaydriver->hasTouch()) {
+        KeyBubbleNavigation::enableSubtreeBubbling(btn);
     }
 }
 
@@ -9672,6 +9736,8 @@ void TFTView_320x240::addChat(uint32_t from, uint32_t to, uint8_t ch)
             lv_obj_set_pos(obj, -3, -1);
             lv_obj_set_size(obj, 40, 23);
             lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+            if (!displaydriver->hasTouch())
+                lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
             lv_obj_set_style_align(obj, LV_ALIGN_RIGHT_MID, LV_PART_MAIN);
             lv_obj_set_style_bg_color(obj, colorDarkRed, LV_PART_MAIN);
             lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
@@ -10081,6 +10147,9 @@ void TFTView_320x240::setGroupFocus(lv_obj_t *panel)
                 virtualNodeList->focus(currentNode);
             } else if (!visibleNodes.ids().empty()) {
                 virtualNodeList->focus(visibleNodes.ids().front());
+            } else if (!displaydriver->hasTouch()) {
+                setInputGroup(groups.mainButtons);
+                focusGroupObject(groups.mainButtons, objects.nodes_button);
             } else {
                 nodeFocusBoundary(true);
             }
@@ -10093,6 +10162,9 @@ void TFTView_320x240::setGroupFocus(lv_obj_t *panel)
         if (chats.size() > 0) {
             if (lv_obj_t *first = firstFocusable(panel, defaultPanelGroup))
                 focusGroupObject(defaultPanelGroup, first);
+        } else if (!displaydriver->hasTouch()) {
+            setInputGroup(groups.mainButtons);
+            focusGroupObject(groups.mainButtons, objects.messages_button);
         }
     } else if (panel == objects.map_panel) {
         const bool touchMap = displaydriver->hasTouch();
@@ -10117,30 +10189,29 @@ void TFTView_320x240::setGroupFocus(lv_obj_t *panel)
         focusGroupObject(defaultPanelGroup, objects.screen_lock_button_matrix);
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::ButtonMatrix);
     } else if (panel == objects.controller_panel) {
-        if (objects.tab_page_basic_settings && !lv_obj_has_flag(objects.tab_page_basic_settings, LV_OBJ_FLAG_HIDDEN)) {
-            focusGroupObject(defaultPanelGroup, objects.basic_settings_user_button);
-        } else if (objects.controller_tab_view && lv_tabview_get_tab_active(objects.controller_tab_view) != 0) {
+        const uint32_t activeTab = objects.controller_tab_view ? lv_tabview_get_tab_active(objects.controller_tab_view) : 0;
+        if (activeTab != 0) {
             if (lv_obj_t *first = firstFocusable(objects.tab_page_tools, defaultPanelGroup))
                 focusGroupObject(defaultPanelGroup, first);
+        } else if (objects.tab_page_basic_settings && !lv_obj_has_flag(objects.tab_page_basic_settings, LV_OBJ_FLAG_HIDDEN)) {
+            focusGroupObject(defaultPanelGroup, objects.basic_settings_user_button);
+        } else if (!displaydriver->hasTouch()) {
+            setInputGroup(groups.mainButtons);
+            focusGroupObject(groups.mainButtons, objects.settings_button);
         }
     } else if (panel == objects.node_options_panel) {
-        lv_obj_t *pages = lv_tabview_get_content(objects.node_options_tab_view);
-        lv_obj_t *page = lv_obj_get_child(pages, (int32_t)lv_tabview_get_tab_active(objects.node_options_tab_view));
-        if (lv_obj_t *first = firstFocusable(page, defaultPanelGroup))
-            focusGroupObject(defaultPanelGroup, first);
+        if (lv_obj_t *page = KeyBubbleNavigation::activeTabPage(objects.node_options_tab_view)) {
+            if (lv_obj_t *first = firstFocusable(page, defaultPanelGroup))
+                focusGroupObject(defaultPanelGroup, first);
+        }
     } else {
         ILOG_DEBUG("focus: children count: %d", lv_obj_get_child_count(panel));
-        for (int i = 0; i < lv_obj_get_child_count(panel); i++) {
-            if (panel->spec_attr->children[i]->class_p == &lv_button_class) {
-                focusGroupObject(defaultPanelGroup, panel->spec_attr->children[i]);
-                break;
-            }
-        }
-        for (int i = 0; i < lv_obj_get_child_count(panel); i++) {
-            if (panel->spec_attr->children[i]->class_p == &lv_label_class) {
-                focusGroupObject(defaultPanelGroup, panel->spec_attr->children[i]);
-                break;
-            }
+        if (lv_obj_t *first = firstFocusable(panel, defaultPanelGroup)) {
+            focusGroupObject(defaultPanelGroup, first);
+        } else if (!displaydriver->hasTouch()) {
+            setInputGroup(groups.mainButtons);
+            lv_obj_t *target = lastMainButton ? lastMainButton : objects.home_button;
+            focusGroupObject(groups.mainButtons, target);
         }
     }
 }
