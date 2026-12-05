@@ -41,7 +41,7 @@ void enableKeyBubbling(lv_obj_t *root, lv_obj_t *excludeSubtree)
             if (c->excludeSubtree && obj == c->excludeSubtree)
                 return LV_OBJ_TREE_WALK_SKIP_CHILDREN;
             if (obj != c->root)
-                lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
+                lv_obj_set_event_bubble(obj, true);
             return LV_OBJ_TREE_WALK_NEXT;
         },
         &ctx);
@@ -55,7 +55,7 @@ void enableSubtreeBubbling(lv_obj_t *subtree)
     lv_obj_tree_walk(
         subtree,
         [](lv_obj_t *obj, void *) -> lv_obj_tree_walk_res_t {
-            lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
+            lv_obj_set_event_bubble(obj, true);
             return LV_OBJ_TREE_WALK_NEXT;
         },
         nullptr);
@@ -94,7 +94,7 @@ lv_obj_t *firstFocusable(lv_obj_t *root, lv_group_t *group)
         root,
         [](lv_obj_t *obj, void *user) -> lv_obj_tree_walk_res_t {
             auto *s = static_cast<Search *>(user);
-            if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) || isTabBarContainer(obj) || isInactiveTabContentPage(obj))
+            if (lv_obj_is_hidden(obj) || isTabBarContainer(obj) || isInactiveTabContentPage(obj))
                 return LV_OBJ_TREE_WALK_SKIP_CHILDREN;
             if (lv_obj_get_group(obj) == s->group && !lv_obj_has_state(obj, LV_STATE_DISABLED)) {
                 s->found = obj;
@@ -112,7 +112,7 @@ bool isFocusableInside(const lv_obj_t *obj, const lv_obj_t *ancestor, const lv_g
         return false;
     bool seenAncestor = false;
     for (const lv_obj_t *cur = obj; cur; cur = lv_obj_get_parent(cur)) {
-        if (lv_obj_has_flag(cur, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(cur, LV_STATE_DISABLED) || isInactiveTabContentPage(cur))
+        if (lv_obj_is_hidden(cur) || lv_obj_has_state(cur, LV_STATE_DISABLED) || isInactiveTabContentPage(cur))
             return false;
         if (cur == ancestor)
             seenAncestor = true;

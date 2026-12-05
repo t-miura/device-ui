@@ -92,9 +92,9 @@ void formatShortName(const NodeRecord &record, const NodeListRenderContext &cont
 void setHidden(lv_obj_t *obj, bool hidden)
 {
     if (hidden) {
-        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(obj, true);
     } else {
-        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(obj, false);
     }
 }
 
@@ -259,7 +259,8 @@ void VirtualNodeList::createRowPool()
     spacer = lv_obj_create(parentPanel);
     lv_obj_set_size(spacer, 1, 1);
     lv_obj_set_pos(spacer, 0, 0);
-    lv_obj_remove_flag(spacer, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE));
+    lv_obj_set_clickable(spacer, false);
+    lv_obj_set_scrollable(spacer, false);
     lv_obj_set_style_opa(spacer, 0, LV_PART_MAIN);
     lv_obj_set_style_border_width(spacer, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(spacer, 0, LV_PART_MAIN);
@@ -275,16 +276,18 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_align(row.panel, LV_ALIGN_TOP_LEFT);
         lv_obj_set_style_pad_top(row.panel, 0, LV_PART_MAIN);
         lv_obj_set_style_pad_bottom(row.panel, 0, LV_PART_MAIN);
-        lv_obj_remove_flag(row.panel, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE |
-                                                                 LV_OBJ_FLAG_SCROLL_CHAIN_HOR));
-        lv_obj_add_flag(row.panel, LV_OBJ_FLAG_EVENT_BUBBLE);
+        lv_obj_set_scrollable(row.panel, false);
+        lv_obj_set_gesture_bubble(row.panel, false);
+        lv_obj_set_scroll_chain_hor(row.panel, false);
+        lv_obj_set_event_bubble(row.panel, true);
         add_style_node_panel_style(row.panel);
 
         row.img = lv_image_create(row.panel);
         lv_obj_set_pos(row.img, -5, 3);
         lv_obj_set_size(row.img, 32, 32);
         lv_image_set_src(row.img, &img_node_client_image);
-        lv_obj_clear_flag(row.img, LV_OBJ_FLAG_SCROLLABLE);
+        lv_image_set_pivot(row.img, 0, 0);
+        lv_obj_set_scrollable(row.img, false);
         lv_obj_set_style_align(row.img, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
         lv_obj_set_style_radius(row.img, 6, LV_PART_MAIN);
         lv_obj_set_style_image_recolor_opa(row.img, 255, LV_PART_MAIN);
@@ -304,8 +307,9 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_style_shadow_width(row.btn, 0, LV_PART_MAIN);
         lv_obj_set_style_max_height(row.btn, 132, LV_PART_MAIN);
         lv_obj_set_style_min_height(row.btn, 50, LV_PART_MAIN);
-        lv_obj_add_flag(row.btn, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_SCROLL_ON_FOCUS | LV_OBJ_FLAG_EVENT_BUBBLE));
-        lv_obj_remove_flag(row.btn, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_on_focus(row.btn, true);
+        lv_obj_set_event_bubble(row.btn, true);
+        lv_obj_set_scrollable(row.btn, false);
         lv_obj_add_event_cb(row.btn, rowClickCallback, LV_EVENT_ALL, this);
 
         row.lblLong = lv_label_create(row.panel);
@@ -318,7 +322,7 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_pos(row.lblShort, 30, 10);
         lv_obj_set_size(row.lblShort, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblShort, LV_LABEL_LONG_WRAP);
-        lv_obj_remove_flag(row.lblShort, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblShort, false);
         lv_obj_set_style_align(row.lblShort, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
         lv_obj_set_style_text_font(row.lblShort, &ui_font_montserrat_14, LV_PART_MAIN);
 
@@ -326,7 +330,7 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_pos(row.lblBat, 8, 17);
         lv_obj_set_size(row.lblBat, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblBat, LV_LABEL_LONG_CLIP);
-        lv_obj_remove_flag(row.lblBat, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblBat, false);
         lv_obj_set_style_align(row.lblBat, LV_ALIGN_TOP_RIGHT, LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblBat, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 
@@ -334,7 +338,7 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_pos(row.lblLh, 8, 33);
         lv_obj_set_size(row.lblLh, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblLh, LV_LABEL_LONG_CLIP);
-        lv_obj_remove_flag(row.lblLh, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblLh, false);
         lv_obj_set_style_align(row.lblLh, LV_ALIGN_TOP_RIGHT, LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblLh, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 
@@ -342,7 +346,7 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_width(row.lblSig, LV_SIZE_CONTENT);
         lv_obj_set_height(row.lblSig, LV_SIZE_CONTENT);
         lv_obj_set_pos(row.lblSig, 8, 1);
-        lv_obj_remove_flag(row.lblSig, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblSig, false);
         lv_obj_set_style_align(row.lblSig, LV_ALIGN_TOP_RIGHT, LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblSig, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
 
@@ -350,51 +354,51 @@ void VirtualNodeList::createRowPool()
         lv_obj_set_pos(row.lblPos1, -5, 49);
         lv_obj_set_size(row.lblPos1, LV_PCT(70), LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblPos1, LV_LABEL_LONG_SCROLL_CIRCULAR);
-        lv_obj_remove_flag(row.lblPos1, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblPos1, false);
         lv_obj_set_style_align(row.lblPos1, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
         lv_obj_set_style_text_color(row.lblPos1, lv_color_hex(0x05f6cb), LV_PART_MAIN);
         lv_obj_add_event_cb(row.lblPos1, rowPositionCallback, LV_EVENT_CLICKED, this);
-        lv_obj_add_flag(row.lblPos1, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.lblPos1, true);
 
         row.lblPos2 = lv_label_create(row.panel);
         lv_obj_set_pos(row.lblPos2, -5, 63);
         lv_obj_set_size(row.lblPos2, 108, LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblPos2, LV_LABEL_LONG_SCROLL);
-        lv_obj_remove_flag(row.lblPos2, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblPos2, false);
         lv_obj_set_style_align(row.lblPos2, LV_ALIGN_TOP_LEFT, LV_PART_MAIN);
-        lv_obj_add_flag(row.lblPos2, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.lblPos2, true);
 
         row.lblTm1 = lv_label_create(row.panel);
         lv_obj_set_pos(row.lblTm1, 8, 49);
         lv_obj_set_size(row.lblTm1, 130, LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblTm1, LV_LABEL_LONG_CLIP);
-        lv_obj_remove_flag(row.lblTm1, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblTm1, false);
         lv_obj_set_style_align(row.lblTm1, LV_ALIGN_TOP_RIGHT, LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblTm1, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-        lv_obj_add_flag(row.lblTm1, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.lblTm1, true);
 
         row.lblTm2 = lv_label_create(row.panel);
         lv_obj_set_pos(row.lblTm2, 8, 63);
         lv_obj_set_size(row.lblTm2, 130, LV_SIZE_CONTENT);
         lv_label_set_long_mode(row.lblTm2, LV_LABEL_LONG_CLIP);
-        lv_obj_remove_flag(row.lblTm2, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblTm2, false);
         lv_obj_set_style_align(row.lblTm2, LV_ALIGN_TOP_RIGHT, LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblTm2, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-        lv_obj_add_flag(row.lblTm2, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.lblTm2, true);
 
         row.lblDelete = lv_label_create(row.panel);
         lv_obj_set_size(row.lblDelete, 40, 23);
         lv_obj_set_align(row.lblDelete, LV_ALIGN_TOP_RIGHT);
         lv_obj_set_pos(row.lblDelete, 0, 1);
         lv_label_set_text(row.lblDelete, _("DEL"));
-        lv_obj_remove_flag(row.lblDelete, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scrollable(row.lblDelete, false);
         lv_obj_set_style_bg_color(row.lblDelete, lv_color_hex(0x9b1c1c), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(row.lblDelete, 255, LV_PART_MAIN);
         lv_obj_set_style_text_color(row.lblDelete, lv_color_white(), LV_PART_MAIN);
         lv_obj_set_style_text_align(row.lblDelete, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
         lv_obj_set_style_radius(row.lblDelete, 4, LV_PART_MAIN);
         lv_obj_set_style_pad_all(row.lblDelete, 2, LV_PART_MAIN);
-        lv_obj_add_flag(row.lblDelete, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.lblDelete, true);
 
         lv_label_set_text_static(row.lblShort, row.shortText);
         lv_label_set_text_static(row.lblLong, row.longText);
@@ -406,7 +410,7 @@ void VirtualNodeList::createRowPool()
         lv_label_set_text_static(row.lblTm1, row.telemetry1Text);
         lv_label_set_text_static(row.lblTm2, row.telemetry2Text);
 
-        lv_obj_add_flag(row.panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.panel, true);
     }
 }
 
@@ -504,7 +508,7 @@ VirtualNodeList::ScrollAnchor VirtualNodeList::captureScrollAnchor() const
     }
     const ReusableRow *anchorRow = nullptr;
     for (const auto &row : rowPool) {
-        if (!row.boundId || !row.panel || lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN) || row.renderedY > scrollY) {
+        if (!row.boundId || !row.panel || lv_obj_is_hidden(row.panel) || row.renderedY > scrollY) {
             continue;
         }
         if (!anchorRow || row.renderedY > anchorRow->renderedY) {
@@ -565,7 +569,7 @@ bool VirtualNodeList::visibleLastHeardLabelsNeedRefresh(const NodeStore &store, 
     }
 
     for (const auto &row : rowPool) {
-        if (!row.boundId || !row.panel || lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (!row.boundId || !row.panel || lv_obj_is_hidden(row.panel)) {
             continue;
         }
         const NodeRecord *record = store.find(row.boundId);
@@ -802,7 +806,7 @@ void VirtualNodeList::focus(NodeId id)
 {
     scrollTo(id, LV_ANIM_OFF);
     for (auto &row : rowPool) {
-        if (row.boundId == id && !lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (row.boundId == id && !lv_obj_is_hidden(row.panel)) {
             lv_group_focus_obj(row.btn);
             noteFocusedButton(row.btn);
             break;
@@ -1002,9 +1006,9 @@ void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool i
         row.detailAltitude = record.position.altitude;
     }
     if (isExpanded && showPosition && record.id != renderContext.ownNode) {
-        lv_obj_add_flag(row.lblPos1, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(row.lblPos1, true);
     } else {
-        lv_obj_remove_flag(row.lblPos1, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_clickable(row.lblPos1, false);
     }
     setHidden(row.lblPos1, !isExpanded || !showPosition);
     setHidden(row.lblPos2, !isExpanded || !showPosition || !row.position2Text[0]);
@@ -1101,7 +1105,7 @@ void VirtualNodeList::refreshVisibleRows(bool force, bool rebind, bool reorder)
     const auto &ids = currentIndex->ids();
     if (ids.empty()) {
         for (auto &row : rowPool) {
-            lv_obj_add_flag(row.panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(row.panel, true);
             if (reorder && attachedGroup && row.btn && lv_obj_get_group(row.btn) == attachedGroup) {
                 lv_group_remove_obj(row.btn);
             }
@@ -1192,9 +1196,9 @@ void VirtualNodeList::refreshVisibleRows(bool force, bool rebind, bool reorder)
                 lv_obj_set_y(row.panel, y);
                 row.renderedY = y;
             }
-            lv_obj_remove_flag(row.panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(row.panel, false);
         } else {
-            lv_obj_add_flag(row.panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(row.panel, true);
             if (attachedGroup && row.btn && lv_obj_get_group(row.btn) == attachedGroup) {
                 lv_group_remove_obj(row.btn);
             }
@@ -1209,7 +1213,7 @@ void VirtualNodeList::refreshVisibleRows(bool force, bool rebind, bool reorder)
             continue;
         }
         auto &row = rowPool[rowIndex];
-        lv_obj_add_flag(row.panel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(row.panel, true);
         if (reorder && attachedGroup && row.btn && lv_obj_get_group(row.btn) == attachedGroup) {
             lv_group_remove_obj(row.btn);
         }
@@ -1318,7 +1322,7 @@ bool VirtualNodeList::refreshNode(NodeId id, uint32_t now, const NodeListRenderC
 
     for (size_t index = 0; index < rowPool.size(); ++index) {
         auto &row = rowPool[index];
-        if (row.boundId == id && row.panel && !lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (row.boundId == id && row.panel && !lv_obj_is_hidden(row.panel)) {
             bindRow(row, *rec, rowShowsExpandedDetails(id));
             const int32_t height = rowHeight(id);
             const auto position = currentIndex ? currentIndex->indexOf(id) : std::nullopt;
@@ -1480,8 +1484,8 @@ bool VirtualNodeList::detailLabelsHiddenForTesting(NodeId id) const
 {
     for (const auto &row : rowPool) {
         if (row.boundId == id) {
-            return lv_obj_has_flag(row.lblPos1, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(row.lblPos2, LV_OBJ_FLAG_HIDDEN) &&
-                   lv_obj_has_flag(row.lblTm1, LV_OBJ_FLAG_HIDDEN) && lv_obj_has_flag(row.lblTm2, LV_OBJ_FLAG_HIDDEN);
+            return lv_obj_is_hidden(row.lblPos1) && lv_obj_is_hidden(row.lblPos2) && lv_obj_is_hidden(row.lblTm1) &&
+                   lv_obj_is_hidden(row.lblTm2);
         }
     }
     return false;
@@ -1491,7 +1495,7 @@ bool VirtualNodeList::positionLabelClickableForTesting(NodeId id) const
 {
     for (const auto &row : rowPool) {
         if (row.boundId == id) {
-            return lv_obj_has_flag(row.lblPos1, LV_OBJ_FLAG_CLICKABLE);
+            return lv_obj_is_clickable(row.lblPos1);
         }
     }
     return false;
@@ -1512,7 +1516,7 @@ bool VirtualNodeList::longLabelsScrollForTesting(NodeId id) const
 const char *VirtualNodeList::shortTextForTesting(NodeId id) const
 {
     for (const auto &row : rowPool) {
-        if (row.boundId == id && row.panel && !lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (row.boundId == id && row.panel && !lv_obj_is_hidden(row.panel)) {
             return row.shortText;
         }
     }
