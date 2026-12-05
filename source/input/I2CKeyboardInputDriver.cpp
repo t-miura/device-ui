@@ -528,6 +528,13 @@ void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *in
             pagerFunctionModifierActive = (pagerKeyboardModifiers & 0x02) != 0;
         } else if (keyIndex == 28) {
             pagerKeyboardModifiers ^= 0x01;
+        } else if (keyIndex == 19 && (pagerKeyboardModifiers & 0x02)) {
+            pagerKeyboardModifiers = 0;
+            pagerFunctionModifierActive = false;
+            I2CKeyboardInputDriver::cycleKeyboardBacklight();
+            if (count == 0)
+                pagerKeyboardWriteRegister(address, 0x02, 0x01);
+            continue;
         } else if (keyIndex == 19 || keyIndex == 29) {
             const bool back = (!textArea && !pinMatrix) || (pagerKeyboardModifiers & 0x02);
             pagerKeyboardModifiers = 0;
@@ -552,14 +559,6 @@ void TLoraPagerKeyboardInputDriver::readKeyboard(uint8_t address, lv_indev_t *in
             }
         } else if (keyIndex < 31) {
             uint8_t mapIndex = (pagerKeyboardModifiers & 0x02) ? 2 : ((pagerKeyboardModifiers & 0x01) ? 1 : 0);
-            if (keyIndex == 30 && mapIndex == 1) {
-                pagerKeyboardModifiers = 0;
-                pagerFunctionModifierActive = false;
-                I2CKeyboardInputDriver::cycleKeyboardBacklight();
-                if (count == 0)
-                    pagerKeyboardWriteRegister(address, 0x02, 0x01);
-                continue;
-            }
             if (pinMatrix && mapIndex == 0 && keyIndex < 10)
                 mapIndex = 2; // Direct 1..9, 0 digit entry on the lock screen PIN pad.
             keyValue = static_cast<uint8_t>(pagerKeyboardMap[keyIndex][mapIndex]);

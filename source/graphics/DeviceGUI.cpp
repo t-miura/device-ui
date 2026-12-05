@@ -33,6 +33,8 @@ static DirectionalPadInputDriver *padDriver = nullptr;
 #if defined(INPUTDRIVER_ROTARY_TYPE)
 #include "RotaryEncoder.h"
 #include <Arduino.h>
+#include <algorithm>
+#include <climits>
 
 extern bool pagerFunctionModifierActive;
 extern void pagerClearFunctionModifier();
@@ -67,7 +69,7 @@ static lv_obj_t *pagerNodeButtonInRow(lv_group_t *group, lv_obj_t *row)
     if (!row || lv_obj_get_parent(row) != objects.nodes_panel)
         return nullptr;
     for (lv_obj_t *parent = row; parent; parent = lv_obj_get_parent(parent)) {
-        if (lv_obj_has_flag(parent, LV_OBJ_FLAG_HIDDEN))
+        if (lv_obj_is_hidden(parent))
             return nullptr;
     }
     for (uint32_t i = 0; i < lv_obj_get_child_count(row); ++i) {
@@ -137,7 +139,7 @@ static bool pagerMapFocusButtonAvailable(lv_group_t *group, lv_obj_t *button)
     if (!button || lv_obj_get_group(button) != group || (lv_obj_get_state(button) & LV_STATE_DISABLED))
         return false;
     for (lv_obj_t *parent = button; parent; parent = lv_obj_get_parent(parent)) {
-        if (lv_obj_has_flag(parent, LV_OBJ_FLAG_HIDDEN))
+        if (lv_obj_is_hidden(parent))
             return false;
     }
     return true;
@@ -199,7 +201,7 @@ static lv_obj_t *pagerMenuButtonAt(int index)
 
 static bool pagerMenuButtonAvailable(lv_obj_t *button)
 {
-    return button && !lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN) && !lv_obj_has_state(button, LV_STATE_DISABLED);
+    return button && !lv_obj_is_hidden(button) && !lv_obj_has_state(button, LV_STATE_DISABLED);
 }
 
 static bool pagerFocusTargetAvailable(lv_obj_t *obj)
@@ -209,9 +211,9 @@ static bool pagerFocusTargetAvailable(lv_obj_t *obj)
 
     bool inScrollablePanel = false;
     for (lv_obj_t *child = obj; child; child = lv_obj_get_parent(child)) {
-        if (lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN))
+        if (lv_obj_is_hidden(child))
             return false;
-        if (child != obj && lv_obj_has_flag(child, LV_OBJ_FLAG_SCROLLABLE))
+        if (child != obj && lv_obj_is_scrollable(child))
             inScrollablePanel = true;
 
         lv_obj_t *parent = lv_obj_get_parent(child);
@@ -284,6 +286,163 @@ static void pagerFocusMenuStep(lv_group_t *group, int direction)
     }
 }
 
+static lv_obj_t *pagerVisibleChatContainer()
+{
+    if (lv_screen_active() != objects.main_screen || !objects.messages_panel || lv_obj_is_hidden(objects.messages_panel) ||
+        (objects.quick_chat_tab_view && !lv_obj_is_hidden(objects.quick_chat_tab_view)) ||
+        (objects.keyboard && !lv_obj_is_hidden(objects.keyboard)))
+        return nullptr;
+
+    for (uint32_t i = 0; i < lv_obj_get_child_count(objects.messages_panel); ++i) {
+        lv_obj_t *child = lv_obj_get_child(objects.messages_panel, i);
+        if (!child || child == objects.message_input_area || child == objects.keyboard_button_0 ||
+            child == objects.quick_chat_tab_view)
+            continue;
+        if (!lv_obj_is_hidden(child) && lv_obj_check_type(child, &lv_obj_class) && lv_obj_is_scrollable(child) &&
+            (lv_obj_get_scroll_dir(child) & LV_DIR_VER) != 0)
+            return child;
+    }
+    return nullptr;
+}
+
+static lv_obj_t *pagerChatScrollTarget(lv_group_t *group)
+{
+    lv_obj_t *chat = pagerVisibleChatContainer();
+    lv_obj_t *focused = lv_group_get_focused(group);
+    for (lv_obj_t *parent = focused; chat && parent && parent != chat; parent = lv_obj_get_parent(parent)) {
+        if (lv_obj_get_parent(parent) == chat)
+            return chat;
+    }
+    return nullptr;
+}
+
+static bool pagerFocusChatBubbleWithoutScroll(lv_group_t *group, lv_obj_t *label)
+{
+    if (!group || !label || lv_obj_get_group(label) != group || lv_obj_is_hidden(label))
+        return false;
+    if (lv_group_get_focused(group) == label)
+        return true;
+
+    const bool hadScrollOnFocus = lv_obj_is_scroll_on_focus(label);
+    if (hadScrollOnFocus)
+        lv_obj_set_scroll_on_focus(label, false);
+    lv_group_set_editing(group, false);
+    lv_group_focus_obj(label);
+    if (hadScrollOnFocus)
+        lv_obj_set_scroll_on_focus(label, true);
+    return lv_group_get_focused(group) == label;
+}
+
+static bool pagerSyncChatScrollFocus(lv_group_t *group, lv_obj_t *chat)
+{
+    if (!group || !chat)
+        return false;
+
+    const uint32_t count = lv_obj_get_child_count(chat);
+    if (!count)
+        return false;
+
+    lv_obj_update_layout(chat);
+    lv_area_t chatArea;
+    lv_obj_get_content_coords(chat, &chatArea);
+    const int32_t scrollTop = std::max<int32_t>(0, lv_obj_get_scroll_top(chat));
+    const int32_t scrollBottom = std::max<int32_t>(0, lv_obj_get_scroll_bottom(chat));
+    const int32_t totalScroll = scrollTop + scrollBottom;
+    const int32_t anchorY =
+        totalScroll > 0
+            ? chatArea.y1 + static_cast<int32_t>((static_cast<int64_t>(chatArea.y2 - chatArea.y1) * scrollTop) / totalScroll)
+            : chatArea.y2;
+
+    lv_obj_t *bestLabel = nullptr;
+    int32_t bestDistance = INT32_MAX;
+    for (uint32_t i = 0; i < count; ++i) {
+        lv_obj_t *bubble = lv_obj_get_child(chat, i);
+        lv_obj_t *label = bubble && lv_obj_get_child_count(bubble) ? lv_obj_get_child(bubble, 0) : nullptr;
+        if (!label || lv_obj_get_group(label) != group || lv_obj_is_hidden(label))
+            continue;
+
+        lv_area_t labelArea;
+        lv_obj_get_coords(label, &labelArea);
+        if (labelArea.y2 < chatArea.y1 || labelArea.y1 > chatArea.y2)
+            continue;
+
+        int32_t distance = 0;
+        if (anchorY < labelArea.y1)
+            distance = labelArea.y1 - anchorY;
+        else if (anchorY > labelArea.y2)
+            distance = anchorY - labelArea.y2;
+
+        if (!bestLabel || distance <= bestDistance) {
+            bestLabel = label;
+            bestDistance = distance;
+        }
+    }
+
+    if (bestLabel)
+        return pagerFocusChatBubbleWithoutScroll(group, bestLabel);
+    return false;
+}
+
+static bool pagerFocusLatestChatMessage(lv_group_t *group)
+{
+    if (lv_group_get_focused(group) != objects.message_input_area)
+        return false;
+
+    lv_obj_t *chat = pagerVisibleChatContainer();
+    if (!chat)
+        return false;
+    if (pagerSyncChatScrollFocus(group, chat))
+        return true;
+
+    for (uint32_t count = lv_obj_get_child_count(chat); count > 0; --count) {
+        lv_obj_t *bubble = lv_obj_get_child(chat, count - 1);
+        lv_obj_t *label = bubble && lv_obj_get_child_count(bubble) ? lv_obj_get_child(bubble, 0) : nullptr;
+        if (pagerFocusChatBubbleWithoutScroll(group, label))
+            return true;
+    }
+    return false;
+}
+
+static bool pagerScrollChat(lv_group_t *group, int16_t diff)
+{
+    const bool movedFocus = pagerFocusLatestChatMessage(group);
+    lv_obj_t *chat = pagerChatScrollTarget(group);
+    if (!chat || !diff)
+        return movedFocus;
+
+    lv_obj_update_layout(chat);
+    if (lv_obj_get_scroll_top(chat) + lv_obj_get_scroll_bottom(chat) <= 0)
+        return movedFocus;
+
+    lv_obj_t *label = lv_group_get_focused(group);
+    while (label && label != chat && !lv_obj_check_type(label, &lv_label_class))
+        label = lv_obj_get_parent(label);
+    if ((!label || !lv_obj_check_type(label, &lv_label_class)) && lv_obj_get_child_count(chat)) {
+        lv_obj_t *bubble = lv_obj_get_child(chat, 0);
+        label = bubble && lv_obj_get_child_count(bubble) ? lv_obj_get_child(bubble, 0) : nullptr;
+    }
+
+    int32_t lineHeight = 16;
+    if (label) {
+        const lv_font_t *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+        if (font)
+            lineHeight = lv_font_get_line_height(font);
+    }
+    lv_obj_scroll_by_bounded(chat, 0, -static_cast<int32_t>(diff) * lineHeight, LV_ANIM_OFF);
+    pagerSyncChatScrollFocus(group, chat);
+    return true;
+}
+
+static bool pagerFocusChatInput(lv_group_t *group)
+{
+    if (!group || !objects.message_input_area || lv_obj_get_group(objects.message_input_area) != group ||
+        !pagerChatScrollTarget(group))
+        return false;
+    lv_group_set_editing(group, false);
+    lv_group_focus_obj(objects.message_input_area);
+    return lv_group_get_focused(group) == objects.message_input_area;
+}
+
 bool pagerHandleBack(lv_indev_t *indev)
 {
     lv_group_t *group = indev ? lv_indev_get_group(indev) : nullptr;
@@ -293,35 +452,33 @@ bool pagerHandleBack(lv_indev_t *indev)
     lv_obj_t *focused = lv_group_get_focused(group);
     lv_obj_t *screen = lv_screen_active();
     if (screen == objects.main_screen) {
-        if (objects.msg_popup_panel && !lv_obj_has_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (objects.msg_popup_panel && !lv_obj_is_hidden(objects.msg_popup_panel)) {
             uint32_t escKey = LV_KEY_ESC;
             lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, &escKey);
             return true;
         }
-        if (objects.alert_panel && !lv_obj_has_flag(objects.alert_panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (objects.alert_panel && !lv_obj_is_hidden(objects.alert_panel)) {
             uint32_t escKey = LV_KEY_ESC;
             lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, &escKey);
             return true;
         }
-        if (objects.msg_restore_panel && !lv_obj_has_flag(objects.msg_restore_panel, LV_OBJ_FLAG_HIDDEN)) {
+        if (objects.msg_restore_panel && !lv_obj_is_hidden(objects.msg_restore_panel)) {
             uint32_t escKey = LV_KEY_ESC;
             lv_obj_send_event(objects.main_screen, LV_EVENT_KEY, &escKey);
             return true;
         }
-        if (objects.home_show_qr_panel && !lv_obj_has_flag(objects.home_show_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
-            objects.home_cancel_qr_button) {
+        if (objects.home_show_qr_panel && !lv_obj_is_hidden(objects.home_show_qr_panel) && objects.home_cancel_qr_button) {
             lv_obj_send_event(objects.home_cancel_qr_button, LV_EVENT_CLICKED, nullptr);
             return true;
         }
-        if (objects.settings_modify_channel_qr_panel &&
-            !lv_obj_has_flag(objects.settings_modify_channel_qr_panel, LV_OBJ_FLAG_HIDDEN) &&
+        if (objects.settings_modify_channel_qr_panel && !lv_obj_is_hidden(objects.settings_modify_channel_qr_panel) &&
             objects.settings_modify_channel_qr_button) {
             lv_obj_send_event(objects.settings_modify_channel_qr_button, LV_EVENT_CLICKED, nullptr);
             return true;
         }
-        if (objects.messages_panel && !lv_obj_has_flag(objects.messages_panel, LV_OBJ_FLAG_HIDDEN) &&
-            objects.quick_chat_tab_view && !lv_obj_has_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN)) {
-            lv_obj_add_flag(objects.quick_chat_tab_view, LV_OBJ_FLAG_HIDDEN);
+        if (objects.messages_panel && !lv_obj_is_hidden(objects.messages_panel) && objects.quick_chat_tab_view &&
+            !lv_obj_is_hidden(objects.quick_chat_tab_view)) {
+            lv_obj_set_hidden(objects.quick_chat_tab_view, true);
             if (objects.message_input_area && lv_obj_get_group(objects.message_input_area) == group)
                 lv_group_focus_obj(objects.message_input_area);
             return true;
@@ -340,7 +497,7 @@ bool pagerHandleBack(lv_indev_t *indev)
     for (lv_obj_t *parent = focused; parent && parent != screen; parent = lv_obj_get_parent(parent)) {
         for (lv_obj_t *button : cancelButtons) {
             for (lv_obj_t *ancestor = button; ancestor && ancestor != screen; ancestor = lv_obj_get_parent(ancestor)) {
-                if (lv_obj_has_flag(ancestor, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(ancestor, LV_STATE_DISABLED))
+                if (lv_obj_is_hidden(ancestor) || lv_obj_has_state(ancestor, LV_STATE_DISABLED))
                     break;
                 if (ancestor == parent) {
                     lv_obj_send_event(button, LV_EVENT_CLICKED, nullptr);
@@ -366,8 +523,7 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
     if (lv_screen_active() == objects.blank_screen)
         return true;
 
-    if (lv_screen_active() == objects.main_screen && objects.msg_popup_panel &&
-        !lv_obj_has_flag(objects.msg_popup_panel, LV_OBJ_FLAG_HIDDEN))
+    if (lv_screen_active() == objects.main_screen && objects.msg_popup_panel && !lv_obj_is_hidden(objects.msg_popup_panel))
         return true;
 
     if (lv_screen_active() == objects.lock_screen && focused == objects.screen_lock_button_matrix) {
@@ -388,15 +544,18 @@ static bool pagerMoveFocus(lv_group_t *group, int16_t diff)
         return true;
     }
 
+    if (pagerScrollChat(group, diff))
+        return true;
+
     lv_obj_t *scrollPanel = nullptr;
     if (lv_screen_active() == objects.main_screen) {
-        if (!lv_obj_has_flag(objects.settings_about_panel, LV_OBJ_FLAG_HIDDEN))
+        if (!lv_obj_is_hidden(objects.settings_about_panel))
             scrollPanel = objects.settings_about_panel;
-        else if (!lv_obj_has_flag(objects.tools_statistics_panel, LV_OBJ_FLAG_HIDDEN))
+        else if (!lv_obj_is_hidden(objects.tools_statistics_panel))
             scrollPanel = objects.tools_statistics_panel;
-        else if (!lv_obj_has_flag(objects.tools_packet_log_panel, LV_OBJ_FLAG_HIDDEN))
+        else if (!lv_obj_is_hidden(objects.tools_packet_log_panel))
             scrollPanel = objects.tools_packet_log_panel;
-        else if (objects.node_details_panel && !lv_obj_has_flag(objects.node_details_panel, LV_OBJ_FLAG_HIDDEN))
+        else if (objects.node_details_panel && !lv_obj_is_hidden(objects.node_details_panel))
             scrollPanel = objects.node_details_panel;
     }
     if (scrollPanel) {
@@ -472,8 +631,12 @@ class PagerRotaryInputDriver final : public InputDriver
     {
         const bool buttonPressed = rotaryInstance && rotaryInstance->readButton() == RotaryEncoder::BUTTON_PRESSED;
         const bool blankScreen = lv_screen_active() == objects.blank_screen;
-        if (blankScreen && buttonPressed)
+        auto suppressClick = []() {
             suppressEncoderClick = true;
+            suppressClickAtMs = lv_tick_get();
+        };
+        if (blankScreen && buttonPressed)
+            suppressClick();
         lv_group_t *group = indev ? lv_indev_get_group(indev) : nullptr;
         if (buttonPressed && !suppressEncoderClick && pagerFunctionModifierActive) {
             pagerClearFunctionModifier();
@@ -488,13 +651,20 @@ class PagerRotaryInputDriver final : public InputDriver
                     lv_obj_send_event(screen, LV_EVENT_KEY, &escKey);
                 }
             }
-            suppressEncoderClick = true;
+            suppressClick();
         }
         lv_obj_t *focused = group ? lv_group_get_focused(group) : nullptr;
         if (buttonPressed && !suppressEncoderClick && group && focused && lv_obj_check_type(focused, &lv_textarea_class)) {
             lv_group_set_editing(group, false);
-            lv_group_focus_next(group);
-            suppressEncoderClick = true;
+            if (focused == objects.message_input_area && objects.keyboard_button_0 &&
+                lv_obj_get_group(objects.keyboard_button_0) == group) {
+                lv_group_focus_obj(objects.keyboard_button_0);
+            } else {
+                lv_group_focus_next(group);
+            }
+            suppressClick();
+        } else if (buttonPressed && !suppressEncoderClick && group && focused && pagerFocusChatInput(group)) {
+            suppressClick();
         }
 
         portENTER_CRITICAL(&rotaryLock);
@@ -512,10 +682,19 @@ class PagerRotaryInputDriver final : public InputDriver
         lv_obj_t *focusTarget = group ? lv_group_get_focused(group) : nullptr;
         const bool editingSlider =
             group && lv_group_get_editing(group) && focusTarget && lv_obj_check_type(focusTarget, &lv_slider_class);
-        const int16_t adjustedDiff = diff == INT16_MIN ? INT16_MAX : -diff;
-        data->enc_diff = pagerMoveFocus(group, diff) ? 0 : (editingSlider ? adjustedDiff : diff);
+        const int16_t effectiveDiff = (buttonPressed || suppressEncoderClick) ? 0 : diff;
+        const int16_t adjustedDiff = effectiveDiff == INT16_MIN ? INT16_MAX : -effectiveDiff;
+        int32_t encDiff = pagerMoveFocus(group, effectiveDiff) ? 0 : (editingSlider ? adjustedDiff : effectiveDiff);
+        if (editingSlider && focusTarget == objects.screen_timeout_slider && lv_slider_get_value(focusTarget) + encDiff > 5) {
+            if (encDiff > INT16_MAX / 5)
+                encDiff = INT16_MAX / 5;
+            else if (encDiff < INT16_MIN / 5)
+                encDiff = INT16_MIN / 5;
+            encDiff *= 5;
+        }
+        data->enc_diff = static_cast<int16_t>(encDiff);
         data->state = buttonPressed && !suppressEncoderClick ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-        if (!buttonPressed)
+        if (!buttonPressed && suppressEncoderClick && lv_tick_diff(lv_tick_get(), suppressClickAtMs) >= 50)
             suppressEncoderClick = false;
     }
 
@@ -525,6 +704,7 @@ class PagerRotaryInputDriver final : public InputDriver
     inline static int16_t encoderDiff = 0;
     inline static portMUX_TYPE rotaryLock = portMUX_INITIALIZER_UNLOCKED;
     inline static bool suppressEncoderClick = false;
+    inline static uint32_t suppressClickAtMs = 0;
 };
 #endif
 

@@ -70,7 +70,7 @@ struct NavigationTreeFixture {
         lv_obj_add_event_cb(screen, recordScreenKey, LV_EVENT_KEY, &screenKeys);
 
         keyboard = lv_keyboard_create(screen);
-        lv_obj_add_flag(keyboard, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(keyboard, true);
 
         // Settings / Tools tabview
         controllerPanel = lv_obj_create(screen);
@@ -84,7 +84,7 @@ struct NavigationTreeFixture {
         // Mesh Detector: hidden contact button before nested start button
         meshDetectorPanel = lv_obj_create(screen);
         detectorContactBtn = lv_button_create(meshDetectorPanel);
-        lv_obj_add_flag(detectorContactBtn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(detectorContactBtn, true);
         detectorStartPanel = lv_obj_create(meshDetectorPanel);
         detectorStartBtn = lv_button_create(detectorStartPanel);
 
@@ -98,7 +98,7 @@ struct NavigationTreeFixture {
         traceRoutePanel = lv_obj_create(screen);
         traceRouteToBtn = lv_button_create(traceRoutePanel);
         hopRoutesPanel = lv_obj_create(traceRoutePanel);
-        lv_obj_add_flag(hopRoutesPanel, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_hidden(hopRoutesPanel, true);
         routeTowardsPanel = lv_obj_create(hopRoutesPanel);
         startButtonPanel = lv_obj_create(traceRoutePanel);
         traceRouteStartBtn = lv_button_create(startButtonPanel);
@@ -140,8 +140,8 @@ TEST_CASE("enableKeyBubbling repairs ESC/Back propagation across Tools, tab bars
     KeyBubbleNavigation::enableKeyBubbling(f.screen, f.keyboard);
 
     // Root screen and excluded virtual keyboard do not gain EVENT_BUBBLE.
-    CHECK_FALSE(lv_obj_has_flag(f.screen, LV_OBJ_FLAG_EVENT_BUBBLE));
-    CHECK_FALSE(lv_obj_has_flag(f.keyboard, LV_OBJ_FLAG_EVENT_BUBBLE));
+    CHECK_FALSE(lv_obj_is_event_bubble(f.screen));
+    CHECK_FALSE(lv_obj_is_event_bubble(f.keyboard));
 
     lv_obj_t *targets[] = {
         f.detectorStartBtn,      f.signalScannerNodeBtn,
@@ -180,7 +180,7 @@ TEST_CASE("firstFocusable skips hidden or disabled controls and finds nested Too
     CHECK(KeyBubbleNavigation::firstFocusable(f.signalScannerPanel, f.panelGroup) == f.signalScannerNodeBtn);
 
     // If the top button is hidden and start button is enabled, firstFocusable descends into startButtonPanel.
-    lv_obj_add_flag(f.traceRouteToBtn, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(f.traceRouteToBtn, true);
     lv_obj_remove_state(f.traceRouteStartBtn, LV_STATE_DISABLED);
     CHECK(KeyBubbleNavigation::firstFocusable(f.traceRoutePanel, f.panelGroup) == f.traceRouteStartBtn);
 }
@@ -198,7 +198,7 @@ TEST_CASE("tabview-aware focus helpers respect active Settings vs Tools tab")
 
     // Tab 1 (Tools) active: even though tabBasicSettings is NOT marked HIDDEN, focus resolves to Tools tab.
     lv_tabview_set_active(f.controllerTabView, 1, LV_ANIM_OFF);
-    CHECK_FALSE(lv_obj_has_flag(f.tabBasicSettings, LV_OBJ_FLAG_HIDDEN));
+    CHECK_FALSE(lv_obj_is_hidden(f.tabBasicSettings));
     CHECK(KeyBubbleNavigation::firstFocusable(f.controllerPanel, f.panelGroup) == f.toolsMeshDetectorBtn);
     CHECK(KeyBubbleNavigation::isFocusableInside(f.toolsTraceRouteBtn, f.controllerPanel, f.panelGroup));
     CHECK_FALSE(KeyBubbleNavigation::isFocusableInside(f.basicUserBtn, f.controllerPanel, f.panelGroup));

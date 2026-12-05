@@ -3138,7 +3138,7 @@ void TFTView_320x240::ui_event_MapPanel(lv_event_t *e)
         case LV_KEY_BACKSPACE:
             input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Unknown);
             THIS->setInputGroup(groups.mainButtons);
-            lv_group_focus_obj(objects.home_button); // TODO
+            lv_group_focus_obj(objects.map_button);
             break;
         default:
             ILOG_DEBUG("ui_event_MapPanel -> unhandled key '%c'(0x%02x)", (char)c, c);
@@ -3169,7 +3169,7 @@ void TFTView_320x240::ui_event_MapButton(lv_event_t *e)
                 THIS->setInputGroup(THIS->defaultPanelGroup);
             }
             THIS->setMapInputState(input_policy::FocusSemantic::MapControls);
-            lv_obj_add_flag(objects.map_osd_panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_hidden(objects.map_osd_panel, true);
             THIS->focusGroupObject(THIS->defaultPanelGroup, THIS->firstVisibleMapControl());
             return;
         }
@@ -5196,13 +5196,25 @@ void TFTView_320x240::showUrlInputArea(bool show)
 
 void TFTView_320x240::ui_event_chatNodeButton(lv_event_t *e)
 {
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_KEY) {
+        const uint32_t key = lv_event_get_key(e);
+        if (key != 'n' && key != 'N')
+            return;
+        lv_event_stop_processing(e);
+        if (lv_indev_t *indev = lv_indev_active())
+            lv_indev_wait_release(indev);
+    }
     uint32_t nodeNum = (uintptr_t)e->user_data;
     if (THIS->nodeRecord(nodeNum)) {
         THIS->selectNode(nodeNum);
         THIS->ui_set_active(objects.nodes_button, objects.nodes_panel, objects.top_nodes_panel);
         THIS->syncNodeListPresentation();
-        if (THIS->virtualNodeList)
+        if (THIS->virtualNodeList) {
             THIS->virtualNodeList->scrollTo(nodeNum, LV_ANIM_ON);
+            if (THIS->visibleNodes.contains(nodeNum))
+                THIS->virtualNodeList->focus(nodeNum);
+        }
     }
 }
 
@@ -7644,6 +7656,7 @@ lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHisto
     lv_obj_set_align(textLabel, entry.sent ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID);
     lv_obj_set_event_bubble(textLabel, true);
     lv_obj_set_clickable(textLabel, true);
+    lv_obj_set_scrollable(textLabel, false);
     lv_obj_set_scroll_on_focus(textLabel, true);
     // Pointer focus can rebuild the chat history while a drag is starting.
     lv_obj_set_click_focusable(textLabel, false);
@@ -7654,6 +7667,8 @@ lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHisto
     } else {
         add_style_new_message_style(textLabel);
         lv_obj_add_event_cb(textLabel, ui_event_chatNodeButton, LV_EVENT_CLICKED,
+                            reinterpret_cast<void *>(static_cast<uintptr_t>(entry.node)));
+        lv_obj_add_event_cb(textLabel, ui_event_chatNodeButton, LV_EVENT_KEY,
                             reinterpret_cast<void *>(static_cast<uintptr_t>(entry.node)));
     }
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_FONT)
