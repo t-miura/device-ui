@@ -170,14 +170,17 @@ static void muiRefreshQzssStatus()
         lv_label_set_text(muiM10QzssLabel, status);
 
     lv_obj_t *gpsLabel = objects.home_location_label;
-    const int32_t width = lv_obj_get_width(lv_obj_get_parent(gpsLabel)) - lv_obj_get_x(gpsLabel);
+    lv_obj_t *gpsParent = lv_obj_get_parent(gpsLabel);
+    const int32_t width = lv_obj_get_content_width(gpsParent) - lv_obj_get_x(gpsLabel);
     if (width > 0 && lv_obj_get_style_width(muiM10QzssLabel, LV_PART_MAIN) != width)
         lv_obj_set_width(muiM10QzssLabel, width);
 
     const lv_font_t *gpsFont = lv_obj_get_style_text_font(gpsLabel, LV_PART_MAIN);
     const lv_coord_t gpsLineSpacing = lv_font_get_line_height(gpsFont) + lv_obj_get_style_text_line_space(gpsLabel, LV_PART_MAIN);
-#if defined(T_LORA_PAGER)
-    const lv_coord_t statusBlockOffset = -(gpsLineSpacing / 2);
+#if defined(T_LORA_PAGER) || defined(T_DECK)
+    const lv_font_t *statusFont = lv_obj_get_style_text_font(muiM10QzssLabel, LV_PART_MAIN);
+    const lv_coord_t statusLineHeight = lv_font_get_line_height(statusFont);
+    const lv_coord_t statusBlockOffset = -(statusLineHeight / 2);
     if (lv_obj_get_style_translate_y(gpsLabel, LV_PART_MAIN) != statusBlockOffset)
         lv_obj_set_style_translate_y(gpsLabel, statusBlockOffset, LV_PART_MAIN | LV_STATE_DEFAULT);
 #endif
@@ -2413,8 +2416,10 @@ void TFTView_320x240::ui_events_init(void)
     muiM10QzssLabel = lv_label_create(lv_obj_get_parent(objects.home_location_label));
     lv_obj_add_flag(muiM10QzssLabel, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_size(muiM10QzssLabel, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_font(muiM10QzssLabel, lv_obj_get_style_text_font(objects.home_location_label, LV_PART_MAIN),
-                               LV_PART_MAIN | LV_STATE_DEFAULT);
+    const uint32_t qzssScreenWidth = lv_display_get_horizontal_resolution(displaydriver->getDisplay());
+    const lv_font_t *qzssFont =
+        qzssScreenWidth <= 320 ? &ui_font_montserrat_12 : lv_obj_get_style_text_font(objects.home_location_label, LV_PART_MAIN);
+    lv_obj_set_style_text_font(muiM10QzssLabel, qzssFont, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(muiM10QzssLabel, lv_obj_get_style_bg_color(objects.home_location_label, LV_PART_MAIN),
                               LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(muiM10QzssLabel, lv_obj_get_style_bg_opa(objects.home_location_label, LV_PART_MAIN),
