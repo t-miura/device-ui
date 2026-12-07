@@ -49,6 +49,7 @@
 #endif
 #if defined(INPUTDRIVER_ROTARY_TYPE)
 extern void pagerSetActiveMenuButton(lv_obj_t *button);
+static void pagerApplyInsetFocus(lv_obj_t *obj);
 #endif
 #include "util/About.h"
 #include "util/FileLoader.h"
@@ -175,6 +176,11 @@ static void muiRefreshQzssStatus()
 
     const lv_font_t *gpsFont = lv_obj_get_style_text_font(gpsLabel, LV_PART_MAIN);
     const lv_coord_t gpsLineSpacing = lv_font_get_line_height(gpsFont) + lv_obj_get_style_text_line_space(gpsLabel, LV_PART_MAIN);
+#if defined(T_LORA_PAGER)
+    const lv_coord_t statusBlockOffset = -(gpsLineSpacing / 2);
+    if (lv_obj_get_style_translate_y(gpsLabel, LV_PART_MAIN) != statusBlockOffset)
+        lv_obj_set_style_translate_y(gpsLabel, statusBlockOffset, LV_PART_MAIN | LV_STATE_DEFAULT);
+#endif
     lv_area_t gpsTextArea;
     lv_area_t statusArea;
     lv_obj_get_content_coords(gpsLabel, &gpsTextArea);
@@ -186,6 +192,236 @@ static void muiRefreshQzssStatus()
 static void muiQzssStatusTimer(lv_timer_t *)
 {
     muiRefreshQzssStatus();
+}
+#endif
+
+static void centerSettingsDescription(lv_obj_t *label)
+{
+    if (!label)
+        return;
+
+    const lv_coord_t y = lv_obj_get_y(label);
+    lv_obj_set_width(label, LV_PCT(90));
+    lv_obj_align(label, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+}
+
+static void centerSettingsControlText(lv_obj_t *control)
+{
+    lv_obj_set_style_text_align(control, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(control); ++i) {
+        lv_obj_t *child = lv_obj_get_child(control, i);
+        if (lv_obj_check_type(child, &lv_label_class))
+            lv_obj_set_style_text_align(child, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    }
+
+    if (lv_obj_check_type(control, &lv_dropdown_class)) {
+        if (lv_obj_t *list = lv_dropdown_get_list(control)) {
+            lv_obj_set_style_text_align(list, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+            for (uint32_t i = 0; i < lv_obj_get_child_count(list); ++i) {
+                lv_obj_t *item = lv_obj_get_child(list, i);
+                lv_obj_set_style_text_align(item, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+            }
+        }
+    }
+}
+
+static void centerSettingsPanelDescriptions(lv_obj_t *panel)
+{
+    if (!panel)
+        return;
+
+    lv_obj_update_layout(panel);
+    const uint32_t childCount = lv_obj_get_child_count(panel);
+    const lv_coord_t panelWidth = lv_obj_get_width(panel);
+    for (uint32_t i = 0; i < childCount; ++i) {
+        lv_obj_t *label = lv_obj_get_child(panel, i);
+        if (!lv_obj_check_type(label, &lv_label_class))
+            continue;
+
+        const bool isValueLabel = label == objects.frequency_slot_label || label == objects.settings_brightness_label ||
+                                  label == objects.settings_screen_timeout_label;
+        const bool isWideCaption = lv_obj_get_width(label) * 10 >= panelWidth * 7;
+        const bool isTimezoneCaption = panel == objects.settings_timezone && label == lv_obj_get_child(panel, 0);
+        if (!isValueLabel && !isWideCaption && !isTimezoneCaption)
+            continue;
+
+        const lv_coord_t labelY = lv_obj_get_y(label);
+        for (uint32_t j = 0; j < childCount; ++j) {
+            lv_obj_t *control = lv_obj_get_child(panel, j);
+            const bool isField = lv_obj_check_type(control, &lv_slider_class) || lv_obj_check_type(control, &lv_textarea_class) ||
+                                 lv_obj_check_type(control, &lv_dropdown_class);
+            if (isField && lv_obj_get_y(control) > labelY) {
+                centerSettingsDescription(label);
+                break;
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < childCount; ++i) {
+        lv_obj_t *control = lv_obj_get_child(panel, i);
+        const bool isTextarea = lv_obj_check_type(control, &lv_textarea_class);
+        const bool isDropdown = lv_obj_check_type(control, &lv_dropdown_class);
+        const bool isField = isTextarea || isDropdown || lv_obj_check_type(control, &lv_slider_class);
+        if (!isField)
+            continue;
+
+        if (isTextarea || isDropdown)
+            centerSettingsControlText(control);
+
+        const lv_coord_t controlY = lv_obj_get_y(control);
+        const lv_coord_t controlWidth = lv_obj_get_width(control);
+        const lv_coord_t centeredX = (panelWidth - controlWidth) / 2;
+        bool hasSideLabel = false;
+        bool overlapsAccessory = false;
+        for (uint32_t j = 0; j < childCount; ++j) {
+            lv_obj_t *sibling = lv_obj_get_child(panel, j);
+            if (lv_obj_check_type(sibling, &lv_label_class)) {
+                if (lv_obj_get_width(sibling) * 10 >= panelWidth * 7)
+                    continue;
+
+                lv_coord_t labelDelta = lv_obj_get_y(sibling) - controlY;
+                if (labelDelta < 0)
+                    labelDelta = -labelDelta;
+                if (labelDelta <= 12) {
+                    hasSideLabel = true;
+                    break;
+                }
+            }
+
+            const bool isAccessory =
+                lv_obj_check_type(sibling, &lv_button_class) || lv_obj_check_type(sibling, &lv_imagebutton_class);
+            if (isAccessory && sibling != control) {
+                lv_coord_t rowDelta = lv_obj_get_y(sibling) - controlY;
+                if (rowDelta < 0)
+                    rowDelta = -rowDelta;
+                const lv_coord_t siblingX = lv_obj_get_x(sibling);
+                const lv_coord_t siblingRight = siblingX + lv_obj_get_width(sibling);
+                if (rowDelta <= 3 && centeredX < siblingRight && centeredX + controlWidth > siblingX)
+                    overlapsAccessory = true;
+            }
+        }
+
+        if (!hasSideLabel && !overlapsAccessory)
+            lv_obj_align(control, LV_ALIGN_TOP_MID, 0, controlY);
+    }
+}
+
+static void normalizeSettingsTwoRowForm(lv_obj_t *panel)
+{
+    if (!panel)
+        return;
+
+    for (uint32_t i = 0; i < lv_obj_get_child_count(panel); ++i) {
+        lv_obj_t *child = lv_obj_get_child(panel, i);
+        const lv_coord_t y = lv_obj_get_y(child);
+        if (y >= 15 && y <= 24)
+            lv_obj_set_y(child, 20);
+        else if (y >= 50 && y <= 64)
+            lv_obj_set_y(child, 55);
+        else if (y >= 70 && y <= 84)
+            lv_obj_set_y(child, 75);
+    }
+}
+
+#if defined(T_LORA_PAGER)
+static lv_obj_tree_walk_res_t pagerCompactSettingsControls(lv_obj_t *obj, void *);
+
+static void pagerSettingsChildCreated(lv_event_t *event)
+{
+    auto *child = static_cast<lv_obj_t *>(lv_event_get_param(event));
+    if (child)
+        lv_obj_tree_walk(child, pagerCompactSettingsControls, nullptr);
+}
+
+static lv_obj_tree_walk_res_t pagerCompactSettingsControls(lv_obj_t *obj, void *)
+{
+    if (!obj)
+        return LV_OBJ_TREE_WALK_NEXT;
+    if (lv_obj_check_type(obj, &lv_button_class)) {
+        lv_obj_set_height(obj, 20);
+    } else if (lv_obj_check_type(obj, &lv_dropdown_class) && obj != objects.settings_ringtone_dropdown) {
+        lv_obj_set_height(obj, 24);
+    } else {
+        lv_obj_t *parent = lv_obj_get_parent(obj);
+        if (lv_obj_check_type(obj, &lv_label_class) && parent && lv_obj_check_type(parent, &lv_button_class))
+            lv_obj_align(obj, LV_ALIGN_CENTER, 0, 0);
+        if (lv_obj_check_type(obj, &lv_slider_class)) {
+            const lv_style_selector_t focusSelectors[] = {
+                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY |
+                    (lv_style_selector_t)LV_STATE_FOCUSED};
+            for (lv_style_selector_t selector : focusSelectors) {
+                lv_obj_set_style_outline_width(obj, 0, selector);
+                lv_obj_set_style_border_width(obj, 2, selector);
+                lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), selector);
+            }
+        }
+        lv_obj_add_event_cb(obj, pagerSettingsChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
+    }
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+
+static lv_obj_tree_walk_res_t pagerRestoreMenuItemHeight(lv_obj_t *obj, void *)
+{
+    if (obj && lv_obj_check_type(obj, &lv_button_class))
+        lv_obj_set_height(obj, 30);
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+
+static void pagerApplySettingsLayout()
+{
+    lv_obj_set_height(ui_AdvancedSettingsPanel, LV_PCT(92));
+    lv_obj_set_height(ui_SettingsTabView, LV_PCT(100));
+    lv_tabview_set_tab_bar_size(ui_SettingsTabView, 22);
+
+    lv_obj_set_flex_align(objects.tab_page_basic_settings, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_top(objects.tab_page_basic_settings, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(objects.tab_page_basic_settings, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(objects.tab_page_basic_settings, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(objects.tab_page_basic_settings, 1, LV_PART_MAIN);
+    lv_obj_tree_walk(objects.tab_page_basic_settings, pagerRestoreMenuItemHeight, nullptr);
+    lv_obj_tree_walk(objects.tab_page_tools, pagerRestoreMenuItemHeight, nullptr);
+
+    lv_obj_t *advancedSettingsPages[] = {ui_TabPageGeneral, ui_TabPageRadio, ui_TabPageModules};
+    for (lv_obj_t *page : advancedSettingsPages) {
+        lv_obj_set_flex_align(page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_row(page, 1, LV_PART_MAIN);
+        lv_obj_tree_walk(page, pagerRestoreMenuItemHeight, nullptr);
+    }
+
+    lv_obj_t *settingsPanels[] = {objects.settings_reboot_panel,
+                                  objects.settings_username_panel,
+                                  objects.settings_channel_panel,
+                                  objects.settings_region_panel,
+                                  objects.settings_modem_preset_panel,
+                                  objects.settings_device_role_panel,
+                                  objects.settings_wifi_panel,
+                                  objects.settings_brightness_panel,
+                                  objects.settings_theme_panel,
+                                  objects.settings_screen_timeout_panel,
+                                  objects.settings_screen_lock_panel,
+                                  objects.settings_input_control_panel,
+                                  objects.settings_alert_buzzer_panel,
+                                  objects.settings_language_panel,
+                                  objects.settings_backup_restore_panel,
+                                  objects.settings_reset_panel,
+                                  objects.settings_modify_channel_panel,
+                                  objects.settings_about_panel,
+                                  objects.mesh_detector_panel,
+                                  objects.signal_scanner_panel,
+                                  objects.trace_route_panel,
+                                  objects.details_panel,
+                                  objects.settings_timezone,
+                                  objects.tools_statistics_panel,
+                                  objects.tools_packet_log_panel};
+    for (lv_obj_t *panel : settingsPanels) {
+        if (panel)
+            lv_obj_tree_walk(panel, pagerCompactSettingsControls, nullptr);
+    }
+
+    lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);
 }
 #endif
 
@@ -331,10 +567,33 @@ namespace
 JapaneseIme japaneseIme(japaneseDictionary);
 bool japaneseInputEnabled = false;
 lv_obj_t *japaneseInputStatus = nullptr;
+lv_obj_t *chatInputModeIndicator = nullptr;
+
+void updateJapaneseInputModeBadge(bool visible)
+{
+    if (!chatInputModeIndicator)
+        return;
+
+    lv_obj_set_height(chatInputModeIndicator, lv_obj_get_height(objects.message_input_area));
+    lv_obj_align_to(chatInputModeIndicator, objects.message_input_area, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+    if (visible) {
+        lv_label_set_text(chatInputModeIndicator, "日本語");
+        lv_obj_set_hidden(chatInputModeIndicator, false);
+        lv_obj_move_foreground(chatInputModeIndicator);
+    } else {
+        lv_obj_set_hidden(chatInputModeIndicator, true);
+    }
+}
 
 void showJapaneseInput(const char *error = nullptr)
 {
+    updateJapaneseInputModeBadge(japaneseInputEnabled);
+
     if (!japaneseInputEnabled && !error) {
+        lv_obj_set_hidden(japaneseInputStatus, true);
+        return;
+    }
+    if (!error && !japaneseIme.composing()) {
         lv_obj_set_hidden(japaneseInputStatus, true);
         return;
     }
@@ -342,16 +601,12 @@ void showJapaneseInput(const char *error = nullptr)
     std::string status;
     if (error) {
         status = error;
-    } else {
-        status = "日本語";
-        if (japaneseIme.composing()) {
+    } else if (japaneseIme.composing()) {
+        if (japaneseIme.candidateCount()) {
+            status += std::to_string(japaneseIme.candidateNumber()) + "/" + std::to_string(japaneseIme.candidateCount());
             status += "  ";
-            if (japaneseIme.candidateCount()) {
-                status += std::to_string(japaneseIme.candidateNumber()) + "/" + std::to_string(japaneseIme.candidateCount());
-                status += "  ";
-            }
-            status += japaneseIme.text();
         }
+        status += japaneseIme.text();
     }
     lv_label_set_text(japaneseInputStatus, status.c_str());
     lv_obj_move_foreground(japaneseInputStatus);
@@ -620,6 +875,9 @@ void TFTView_320x240::init(IClientBase *client)
     MeshtasticView::init(client);
 
     ui_init_boot();
+#if defined(INPUTDRIVER_ROTARY_TYPE)
+    pagerApplyInsetFocus(objects.boot_logo_button);
+#endif
     const uint32_t screenWidth = lv_display_get_horizontal_resolution(displaydriver->getDisplay());
     const uint32_t screenHeight = lv_display_get_vertical_resolution(displaydriver->getDisplay());
     lv_obj_set_size(objects.boot_screen, screenWidth, screenHeight);
@@ -811,6 +1069,8 @@ bool TFTView_320x240::setupUIConfig(const meshtastic_DeviceUIConfig &uiconfig)
         dispatcher.registerHandler(input_policy::UICommand::QuickChat, [this](const input_policy::CommandPayload &) {
             if (screenLocked)
                 return;
+            if (activeSettings != eNone)
+                return;
             if (!activePanel)
                 return;
             if (activePanel != objects.messages_panel) {
@@ -973,7 +1233,7 @@ void TFTView_320x240::init_screens(void)
     ui_init();
     apply_hotfix();
     lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_set_size(objects.settings_timezone, 220, 180);
+    lv_obj_set_size(objects.settings_timezone, 240, 180);
     lv_obj_set_pos(objects.settings_timezone, LV_PCT(3), LV_PCT(10));
     lv_label_set_text(lv_obj_get_child(objects.settings_timezone, 0), _("Timezone"));
     lv_obj_add_flag(lv_obj_get_child(objects.settings_timezone, 2), LV_OBJ_FLAG_HIDDEN);
@@ -982,6 +1242,7 @@ void TFTView_320x240::init_screens(void)
     lv_obj_set_width(objects.settings_tzzone, 200);
     lv_dropdown_set_options_static(objects.settings_tzzone, pagerTimezoneLabels);
     lv_obj_set_style_max_height(lv_dropdown_get_list(objects.settings_tzzone), 64, LV_PART_MAIN);
+    centerSettingsPanelDescriptions(objects.settings_timezone);
     pagerUpdateTimezoneLabel(db.config.has_device ? db.config.device.tzdef : "");
     const uint32_t screenWidth = lv_display_get_horizontal_resolution(displaydriver->getDisplay());
     const uint32_t screenHeight = lv_display_get_vertical_resolution(displaydriver->getDisplay());
@@ -1002,6 +1263,9 @@ void TFTView_320x240::init_screens(void)
 
     channelGroup = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
     ui_events_init();
+#if defined(T_LORA_PAGER)
+    pagerApplySettingsLayout();
+#endif
 
     // load main screen
     lv_screen_load_anim(objects.main_screen, LV_SCR_LOAD_ANIM_NONE, 300, 0, false);
@@ -1523,9 +1787,14 @@ static void pagerApplyInsetFocus(lv_obj_t *obj)
     if (!obj)
         return;
     if (obj == objects.boot_logo_button) {
-        const lv_style_selector_t focus = (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY;
-        lv_obj_set_style_outline_width(obj, 0, focus);
-        lv_obj_set_style_border_width(obj, 0, focus);
+        const lv_style_selector_t focusSelectors[] = {(lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+                                                      (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+                                                      (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED |
+                                                          (lv_style_selector_t)LV_STATE_FOCUS_KEY};
+        for (lv_style_selector_t selector : focusSelectors) {
+            lv_obj_set_style_outline_width(obj, 0, selector);
+            lv_obj_set_style_border_width(obj, 0, selector);
+        }
     } else if (obj == objects.bluetooth_button) {
         const lv_style_selector_t markSelectors[] = {(lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_DEFAULT,
                                                      (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
@@ -1641,6 +1910,50 @@ void TFTView_320x240::apply_hotfix(void)
     lv_obj_set_width(objects.settings_modify_channel_psk_textarea, LV_PCT(82));
     lv_obj_set_width(objects.setup_user_long_textarea, LV_PCT(80));
 #endif
+    for (lv_obj_t *textarea :
+         {objects.settings_user_short_textarea, objects.settings_user_long_textarea, objects.settings_wifi_ssid_textarea,
+          objects.settings_wifi_password_textarea, objects.settings_screen_lock_password_textarea,
+          objects.settings_modify_channel_name_textarea, objects.settings_modify_channel_psk_textarea}) {
+        lv_obj_set_height(textarea, 22);
+        lv_obj_set_style_pad_top(textarea, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_pad_bottom(textarea, 1, LV_PART_MAIN | LV_STATE_DEFAULT);
+    }
+    for (lv_obj_t *dropdown :
+         {objects.settings_region_dropdown, objects.settings_modem_preset_dropdown, objects.settings_device_role_dropdown,
+          objects.settings_theme_dropdown, objects.settings_mouse_input_dropdown, objects.settings_keyboard_input_dropdown,
+          objects.settings_language_dropdown, objects.settings_tzzone, objects.settings_tzcity,
+          objects.settings_backup_restore_dropdown, objects.settings_reset_dropdown}) {
+        lv_obj_set_height(dropdown, 25);
+        lv_obj_set_style_pad_top(dropdown, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_pad_bottom(dropdown, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+    }
+    for (lv_obj_t *panel : {objects.settings_username_panel, objects.settings_wifi_panel, objects.settings_modify_channel_panel})
+        normalizeSettingsTwoRowForm(panel);
+
+    lv_obj_set_y(lv_obj_get_child(objects.settings_screen_lock_panel, 2), 40);
+    lv_obj_set_y(lv_obj_get_child(objects.settings_screen_lock_panel, 4), 75);
+    lv_obj_set_y(objects.settings_mouse_input_dropdown, 0);
+    lv_obj_set_y(lv_obj_get_child(objects.settings_input_control_panel, 2), 50);
+    lv_obj_set_y(objects.settings_keyboard_input_dropdown, 45);
+    lv_obj_set_y(objects.settings_backup_checkbox, 0);
+    lv_obj_set_y(objects.settings_restore_checkbox, 30);
+    lv_obj_set_y(objects.settings_backup_restore_dropdown, 60);
+    constexpr lv_coord_t settingsPanelWidth = 240;
+    for (lv_obj_t *panel :
+         {objects.settings_reboot_panel, objects.settings_username_panel, objects.settings_channel_panel,
+          objects.settings_region_panel, objects.settings_modem_preset_panel, objects.settings_device_role_panel,
+          objects.settings_wifi_panel, objects.settings_theme_panel, objects.settings_screen_timeout_panel,
+          objects.settings_screen_lock_panel, objects.settings_input_control_panel, objects.settings_language_panel,
+          objects.settings_backup_restore_panel, objects.settings_reset_panel, objects.settings_modify_channel_panel})
+        lv_obj_set_width(panel, settingsPanelWidth);
+    for (lv_obj_t *panel :
+         {objects.settings_reboot_panel, objects.settings_username_panel, objects.settings_channel_panel,
+          objects.settings_region_panel, objects.settings_modem_preset_panel, objects.settings_device_role_panel,
+          objects.settings_wifi_panel, objects.settings_theme_panel, objects.settings_screen_timeout_panel,
+          objects.settings_screen_lock_panel, objects.settings_input_control_panel, objects.settings_language_panel,
+          objects.settings_backup_restore_panel, objects.settings_reset_panel, objects.settings_modify_channel_panel,
+          objects.settings_about_panel})
+        centerSettingsPanelDescriptions(panel);
     // Prevent LV_INDEV_TYPE_ENCODER (wheel / trackball) from entering edit mode on non-scrolling buttons.
     {
         auto stripButtonScrollable = [](lv_obj_t *obj, void *) -> lv_obj_tree_walk_res_t {
@@ -1849,6 +2162,17 @@ void TFTView_320x240::apply_hotfix(void)
     lv_label_set_long_mode(japaneseInputStatus, LV_LABEL_LONG_DOT);
     lv_obj_set_floating(japaneseInputStatus, true);
     lv_obj_set_hidden(japaneseInputStatus, true);
+    chatInputModeIndicator = lv_label_create(objects.messages_panel);
+    lv_obj_set_size(chatInputModeIndicator, LV_PCT(13), 28);
+    lv_obj_set_floating(chatInputModeIndicator, true);
+    lv_obj_set_style_text_align(chatInputModeIndicator, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_style_text_font(chatInputModeIndicator, &device_ui_japanese_font, LV_PART_MAIN);
+    lv_obj_set_style_text_color(chatInputModeIndicator, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(chatInputModeIndicator, colorDarkGray, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(chatInputModeIndicator, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(chatInputModeIndicator, 0, LV_PART_MAIN);
+    lv_obj_set_hidden(chatInputModeIndicator, true);
+    updateJapaneseInputModeBadge(false);
     TLoraPagerKeyboardInputDriver::setJapaneseImeTarget(objects.message_input_area);
     TDeckKeyboardInputDriver::setJapaneseImeTarget(objects.message_input_area);
 #endif
@@ -2080,12 +2404,17 @@ void TFTView_320x240::ui_events_init(void)
     lv_obj_add_event_cb(objects.home_lora_button, this->ui_event_LoRaButton, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(objects.home_bell_button, this->ui_event_BellButton, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(objects.home_location_button, this->ui_event_LocationButton, LV_EVENT_LONG_PRESSED, NULL);
+#if defined(T_DECK)
+    lv_label_set_text_static(objects.home_location_label, "N??°??.??' W???°??.??'");
+    lv_label_set_long_mode(objects.home_location_label, LV_LABEL_LONG_CLIP);
+#endif
 #if defined(HAS_QZSS_DCR)
     lv_obj_add_event_cb(objects.home_location_button, this->ui_event_LocationButton, LV_EVENT_SHORT_CLICKED, NULL);
     muiM10QzssLabel = lv_label_create(lv_obj_get_parent(objects.home_location_label));
     lv_obj_add_flag(muiM10QzssLabel, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_size(muiM10QzssLabel, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_style_text_font(muiM10QzssLabel, &ui_font_montserrat_14, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_font(muiM10QzssLabel, lv_obj_get_style_text_font(objects.home_location_label, LV_PART_MAIN),
+                               LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(muiM10QzssLabel, lv_obj_get_style_bg_color(objects.home_location_label, LV_PART_MAIN),
                               LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_opa(muiM10QzssLabel, lv_obj_get_style_bg_opa(objects.home_location_label, LV_PART_MAIN),
@@ -3347,9 +3676,8 @@ void TFTView_320x240::ui_event_MsgPopupButton(lv_event_t *e)
         uint32_t channelOrNode = (uintptr_t)objects.msg_popup_button->user_data;
         if (THIS->activeSettings == eReboot) {
             lv_obj_send_event(objects.cancel_reboot_button, LV_EVENT_CLICKED, NULL);
-        } else if (THIS->activeSettings != eNone) {
-            lv_obj_send_event(objects.obj2__cancel_button_w, LV_EVENT_CLICKED, NULL);
         }
+        THIS->cleanupAllOverlays();
         THIS->hideMessagePopup();
         if (channelOrNode < c_max_channels) {
             uint8_t ch = (uint8_t)channelOrNode;
@@ -4039,6 +4367,7 @@ void TFTView_320x240::ui_event_message_ready(lv_event_t *e)
     if (event_code == LV_EVENT_DEFOCUSED || event_code == LV_EVENT_LEAVE || event_code == LV_EVENT_CANCEL) {
         TextareaEditContext::release(lv_event_get_target_obj(e));
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
+        updateJapaneseInputModeBadge(false);
         lv_obj_set_hidden(japaneseInputStatus, true);
 #endif
         return;
@@ -8129,7 +8458,15 @@ void TFTView_320x240::updatePosition(uint32_t nodeNum, int32_t lat, int32_t lon,
         char buf[64];
         const int latTotal = static_cast<int>(round(lat * 1e-7 * 3600));
         const int lonTotal = static_cast<int>(round(lon * 1e-7 * 3600));
-#if defined(MESHTASTIC_DEVICE_UI_HIDE_GPS_ALTITUDE)
+#if defined(T_DECK)
+        const int absLatTotal = abs(latTotal);
+        const int absLonTotal = abs(lonTotal);
+        const int latMinutes100 = ((absLatTotal % 3600) * 100 + 30) / 60;
+        const int lonMinutes100 = ((absLonTotal % 3600) * 100 + 30) / 60;
+        std::snprintf(buf, sizeof(buf), "%c%02i°%02i.%02i' %c%03i°%02i.%02i'", lat < 0 ? 'S' : 'N', absLatTotal / 3600,
+                      latMinutes100 / 100, latMinutes100 % 100, lon < 0 ? 'W' : 'E', absLonTotal / 3600, lonMinutes100 / 100,
+                      lonMinutes100 % 100);
+#elif defined(MESHTASTIC_DEVICE_UI_HIDE_GPS_ALTITUDE)
         std::snprintf(buf, sizeof(buf), "%c%02i° %2i'%02i\" %c%02i° %2i'%02i\"", lat < 0 ? 'S' : 'N', abs(latTotal / 3600),
                       abs(latTotal % 3600) / 60, abs(latTotal % 60), lon < 0 ? 'W' : 'E', abs(lonTotal / 3600),
                       abs(lonTotal % 3600) / 60, abs(lonTotal % 60));
