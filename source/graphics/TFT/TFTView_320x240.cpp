@@ -658,7 +658,8 @@ extern const char *firmware_version;
 TFTView_320x240 *TFTView_320x240::gui = nullptr;
 lv_obj_t *TFTView_320x240::spinnerButton = nullptr;
 uint32_t TFTView_320x240::currentNode = 0;
-time_t TFTView_320x240::startTime = 0;
+uint32_t TFTView_320x240::traceRouteStartMs = 0;
+bool TFTView_320x240::traceRouteRunning = false;
 uint32_t TFTView_320x240::pinKeys = 0;
 bool TFTView_320x240::screenLocked = false;
 bool TFTView_320x240::screenUnlockRequest = false;
@@ -900,10 +901,11 @@ void TFTView_320x240::init(IClientBase *client)
         lv_label_set_text(objects.firmware_label, firmware_version);
     }
 
-    time(&lastrun60);
-    time(&lastrun10);
-    time(&lastrun5);
-    time(&lastrun1);
+    const uint32_t nowMs = millis();
+    lastrun60Ms = nowMs;
+    lastrun10Ms = nowMs;
+    lastrun5Ms = nowMs;
+    lastrun1Ms = nowMs;
 
     defaultPanelGroup = lv_group_get_default();
     lv_obj_add_event_cb(objects.boot_logo_button, ui_event_LogoButton, LV_EVENT_ALL, NULL);
@@ -6144,9 +6146,7 @@ void TFTView_320x240::ui_event_signal_scanner_start(lv_event_t *e)
 void TFTView_320x240::ui_event_trace_route(lv_event_t *e)
 {
     // show still old route setup while processing is ongoing
-    time_t now;
-    time(&now);
-    if (spinnerButton && (now - startTime) < 30) {
+    if (spinnerButton && traceRouteRunning && static_cast<uint32_t>(millis() - traceRouteStartMs) < 30000U) {
         THIS->ui_set_active(objects.settings_button, objects.trace_route_panel, objects.top_trace_route_panel);
         return;
     }
@@ -6212,7 +6212,8 @@ void TFTView_320x240::ui_event_trace_route_start(lv_event_t *e)
 {
     if (!spinnerButton) {
         if (currentNode && THIS->nodeRecord(currentNode)) {
-            time(&startTime);
+            traceRouteStartMs = millis();
+            traceRouteRunning = true;
             lv_obj_t *obj = lv_spinner_create(objects.start_button_panel);
             spinnerButton = obj;
             lv_spinner_set_anim_params(obj, 5000, 300);
@@ -6254,7 +6255,8 @@ void TFTView_320x240::removeSpinner(void)
     if (spinnerButton) {
         lv_obj_delete(spinnerButton);
         spinnerButton = nullptr;
-        startTime = 0;
+        traceRouteRunning = false;
+        traceRouteStartMs = 0;
     }
 }
 
@@ -6398,15 +6400,18 @@ void TFTView_320x240::writePacketLog(const meshtastic_MeshPacket &p)
 
     // get actual time
     char timebuf[16];
-    time_t curr_time;
-#ifdef ARCH_PORTDUINO
+    time_t curr_time = 0;
     time(&curr_time);
+    if (!VALID_TIME(curr_time))
+        curr_time = actTime;
+    struct tm curr_tm{};
+#ifdef _WIN32
+    const bool hasLocalTm = VALID_TIME(curr_time) && localtime_s(&curr_tm, &curr_time) == 0;
 #else
-    curr_time = actTime;
+    const bool hasLocalTm = VALID_TIME(curr_time) && localtime_r(&curr_time, &curr_tm) != nullptr;
 #endif
-    tm *curr_tm = localtime(&curr_time);
-    if (VALID_TIME(curr_time)) {
-        strftime(timebuf, 16, "%T", curr_tm);
+    if (hasLocalTm) {
+        strftime(timebuf, 16, "%T", &curr_tm);
     } else {
         strcpy(timebuf, "??:??:??");
     }
@@ -7413,6 +7418,7 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
                 tzset();
                 THIS->controller->sendConfig(meshtastic_Config_DeviceConfig{device}, THIS->ownNode);
                 pagerUpdateTimezoneLabel(device.tzdef);
+                THIS->updateTime();
             }
             lv_obj_add_flag(objects.settings_timezone, LV_OBJ_FLAG_HIDDEN);
             lv_group_focus_obj(objects.basic_settings_timezone_button);
@@ -11119,23 +11125,28 @@ void TFTView_320x240::updateUnreadMessages(void)
 void TFTView_320x240::updateTime(void)
 {
     char buf[80];
-    time_t curr_time;
-#ifdef ARCH_PORTDUINO
+    time_t curr_time = 0;
     time(&curr_time);
+    if (VALID_TIME(curr_time))
+        actTime = curr_time;
+    else
+        curr_time = actTime;
+    struct tm curr_tm{};
+#ifdef _WIN32
+    const bool hasLocalTm = VALID_TIME(curr_time) && localtime_s(&curr_tm, &curr_time) == 0;
 #else
-    curr_time = actTime;
+    const bool hasLocalTm = VALID_TIME(curr_time) && localtime_r(&curr_time, &curr_tm) != nullptr;
 #endif
-    tm *curr_tm = localtime(&curr_time);
 
     int len = 0;
-    if (VALID_TIME(curr_time) && (uintptr_t)objects.home_time_button->user_data == 0) {
+    if (hasLocalTm && (uintptr_t)objects.home_time_button->user_data == 0) {
         if (db.config.display.use_12h_clock) {
-            len = strftime(buf, 40, "%I:%M:%S %p\n%a %d-%b-%g", curr_tm);
+            len = strftime(buf, 40, "%I:%M:%S %p\n%a %d-%b-%g", &curr_tm);
         } else {
-            len = strftime(buf, 40, "%T %Z%z\n%a %d-%b-%g", curr_tm);
+            len = strftime(buf, 40, "%T %Z%z\n%a %d-%b-%g", &curr_tm);
         }
     } else {
-        uint32_t uptime = millis() / 1000;
+        uint32_t uptime = millis() / 1000U;
         int hours = uptime / 3600;
         uptime -= hours * 3600;
         int minutes = uptime / 60;
@@ -11345,44 +11356,52 @@ void TFTView_320x240::task_handler(void)
         if (map && activePanel == objects.map_panel)
             map->task_handler();
 
-        if (curtime - lastrun1 >= 1) { // call every 1s
+        const uint32_t nowMs = millis();
+        const uint32_t elapsed1Ms = static_cast<uint32_t>(nowMs - lastrun1Ms);
+
+        if (elapsed1Ms >= 1000U) { // call every 1s
             if (map) {
                 updateLocationMap(THIS->map->getObjectsOnMap());
             }
 
-            lastrun1 = curtime;
-            actTime++;
+            const uint32_t elapsedSecs = elapsed1Ms / 1000U;
+            lastrun1Ms = elapsedSecs == 1U ? (lastrun1Ms + 1000U) : nowMs;
+            if (VALID_TIME(curtime))
+                actTime = curtime;
+            else if (VALID_TIME(actTime))
+                actTime += static_cast<time_t>(elapsedSecs);
             updateTime();
             updateTransferStatus();
 
-            if (curtime - lastrun5 >= 5) { // call every 5s
-                lastrun5 = curtime;
+            if (static_cast<uint32_t>(nowMs - lastrun5Ms) >= 5000U) { // call every 5s
+                lastrun5Ms = nowMs;
                 if (scans > 0 && activePanel == objects.signal_scanner_panel) {
                     scanSignal(scans);
                     scans--;
                 }
-                if (startTime) {
-                    if (curtime - startTime > 30) {
+                if (traceRouteRunning) {
+                    const uint32_t elapsedTraceSec = static_cast<uint32_t>(nowMs - traceRouteStartMs) / 1000U;
+                    if (elapsedTraceSec > 30U) {
                         lv_label_set_text(objects.trace_route_start_label, _("Start"));
                         lv_obj_set_style_outline_color(objects.trace_route_start_button, colorMesh, LV_PART_MAIN);
                         removeSpinner();
                     } else {
                         char buf[16];
-                        sprintf(buf, "%ds", ((35 - (curtime - startTime)) / 5) * 5);
+                        sprintf(buf, "%us", static_cast<unsigned>(((35U - elapsedTraceSec) / 5U) * 5U));
                         lv_label_set_text(objects.trace_route_start_label, buf);
                     }
                 }
             }
-            if (curtime - lastrun10 >= 10) { // call every 10s
-                lastrun10 = curtime;
+            if (static_cast<uint32_t>(nowMs - lastrun10Ms) >= 10000U) { // call every 10s
+                lastrun10Ms = nowMs;
                 updateFreeMem();
 
                 if ((db.config.network.wifi_enabled || db.module_config.mqtt.enabled) && !displaydriver->isPowersaving()) {
                     controller->requestDeviceConnectionStatus();
                 }
             }
-            if (curtime - lastrun60 >= 60) { // call every 60s
-                lastrun60 = curtime;
+            if (static_cast<uint32_t>(nowMs - lastrun60Ms) >= 60000U) { // call every 60s
+                lastrun60Ms = nowMs;
                 updateAllLastHeard();
 
                 if (detectorRunning) {
@@ -11390,7 +11409,7 @@ void TFTView_320x240::task_handler(void)
                 }
 
                 // if we didn't hear any node for 1h assume we have no signal
-                if (curtime - lastHeard > secs_until_offline) {
+                if (curtime >= lastHeard && curtime - lastHeard > secs_until_offline) {
                     lv_obj_set_style_bg_image_src(objects.home_signal_button, &img_home_no_signal_image, LV_PART_MAIN);
                     lv_label_set_text(objects.home_signal_label, _("no signal"));
                     lv_label_set_text(objects.home_signal_pct_label, "");

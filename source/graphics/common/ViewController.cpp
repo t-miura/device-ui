@@ -39,8 +39,9 @@ ViewController::ViewController(AsyncMessageLog::Writer writer, AsyncMessageLog::
 
 void ViewController::init(MeshtasticView *gui, IClientBase *_client)
 {
-    time(&lastrun1);
-    time(&lastrun10);
+    const uint32_t nowMs = millis();
+    lastrun1Ms = nowMs;
+    lastrun10Ms = nowMs;
     view = gui;
     client = _client;
     if (client) {
@@ -77,11 +78,10 @@ void ViewController::runOnce(void)
         }
 
         // executed every 10s:
-        time_t curtime;
-        time(&curtime);
+        const uint32_t nowMs = millis();
 
-        if (curtime - lastrun10 >= 10) {
-            lastrun10 = curtime;
+        if (static_cast<uint32_t>(nowMs - lastrun10Ms) >= 10000U) {
+            lastrun10Ms = nowMs;
             if (!client->isConnected())
                 client->connect();
             if (client->isConnected() && view->getState() == MeshtasticView::eBootScreenDone) {
@@ -91,8 +91,8 @@ void ViewController::runOnce(void)
         }
 
         // executed every 1s:
-        if (curtime - lastrun1 >= 1) {
-            lastrun1 = curtime;
+        if (static_cast<uint32_t>(nowMs - lastrun1Ms) >= 1000U) {
+            lastrun1Ms = nowMs;
             client->task_handler();
         }
     }

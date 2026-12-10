@@ -1,4 +1,5 @@
 #include "graphics/common/MeshtasticView.h"
+#include "Arduino.h"
 #include "graphics/common/NodeListRowPresentation.h"
 #include "graphics/common/ViewController.h"
 #include "graphics/driver/DisplayDriver.h"
@@ -17,7 +18,7 @@ void MeshtasticView::init(IClientBase *client)
     DeviceGUI::init(client);
     // lv_label_set_text(objects.firmware_label, firmware_version);
     controller->init(this, client);
-    time(&lastrun20);
+    lastrun20Ms = millis();
 }
 
 void MeshtasticView::task_handler(void)
@@ -26,8 +27,9 @@ void MeshtasticView::task_handler(void)
     controller->runOnce();
 
     time(&curtime);
-    if (curtime - lastrun20 >= 20) {
-        lastrun20 = curtime;
+    const uint32_t nowMs = millis();
+    if (static_cast<uint32_t>(nowMs - lastrun20Ms) >= 20000U) {
+        lastrun20Ms = nowMs;
         // send heartbeat to server every 20s
         if (mustSendHeartbeat || (!displaydriver->isPowersaving() || state == eProgrammingMode)) {
             controller->sendHeartbeat();
@@ -162,7 +164,7 @@ bool MeshtasticView::lastHeardToString(uint32_t lastHeard, char *buf)
 {
     time_t curtime;
     time(&curtime);
-    time_t timediff = curtime - lastHeard;
+    time_t timediff = curtime >= static_cast<time_t>(lastHeard) ? curtime - static_cast<time_t>(lastHeard) : 0;
     if (timediff < 60)
         strcpy(buf, _("now"));
     else if (timediff < 3600)

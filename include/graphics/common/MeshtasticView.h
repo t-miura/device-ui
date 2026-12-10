@@ -184,6 +184,6 @@ class MeshtasticView : public DeviceGUI
     bool configComplete = false;                          // config request finishe
     bool messagesRestored = false;                        // message restoration process finished
     bool mustSendHeartbeat = false;                       // whether heartbeat should be sent unconditionally
-    time_t lastrun20 = 0;                                 // 20s task
+    uint32_t lastrun20Ms = 0;                             // 20s monotonic task timer
     time_t curtime = 0;                                   // current system time
 };

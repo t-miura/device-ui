@@ -575,28 +575,29 @@ class TFTView_320x240 : public MeshtasticView, private NodeListActionSink
     bool nodesChanged;           // true if nodes changed (added or purged)
     bool nodeListPresentationForceRebind = false;
     std::set<NodeId> nodeListPresentationRefreshIds;
-    bool processingFilter;                           // indicates that filtering is ongoing
-    bool packetLogEnabled;                           // display received packets
-    bool detectorRunning;                            // meshDetector is active
-    bool cardDetected;                               // SD has been detected
-    bool formatSD;                                   // offer to format SD card
-    IStorage *storage = nullptr;                     // SD card (or host folder)
-    bool mapStylesScanned = false;                   // map styles read from the current mount
-    uint16_t buttonSize;                             // size of group/chat buttons in pixels
-    uint16_t statisticTableRows;                     // number of rows in statistics table
-    uint16_t packetCounter;                          // number of packets in packet log
-    time_t lastrun60, lastrun10, lastrun5, lastrun1; // timers for task loop
-    time_t actTime, uptime, lastHeard;               // actual time and uptime; time last heard a node
-    bool hasPosition;                                // if our position is known
-    int32_t myLatitude, myLongitude;                 // our current position as reported by firmware
-    uint32_t scans;                                  // scanner counter
-    lv_anim_t radar;                                 // radar animation
-    static uint32_t currentNode;                     // current selected node
-    static lv_obj_t *spinnerButton;                  // start button animation
-    static time_t startTime;                         // time when start button was pressed
-    static uint32_t pinKeys;                         // number of keys pressed (lock screen)
-    static bool screenLocked;                        // screen lock active
-    static bool screenUnlockRequest;                 // screen unlock request (via button)
+    bool processingFilter;                                     // indicates that filtering is ongoing
+    bool packetLogEnabled;                                     // display received packets
+    bool detectorRunning;                                      // meshDetector is active
+    bool cardDetected;                                         // SD has been detected
+    bool formatSD;                                             // offer to format SD card
+    IStorage *storage = nullptr;                               // SD card (or host folder)
+    bool mapStylesScanned = false;                             // map styles read from the current mount
+    uint16_t buttonSize;                                       // size of group/chat buttons in pixels
+    uint16_t statisticTableRows;                               // number of rows in statistics table
+    uint16_t packetCounter;                                    // number of packets in packet log
+    uint32_t lastrun60Ms, lastrun10Ms, lastrun5Ms, lastrun1Ms; // monotonic timers for task loop
+    time_t actTime, uptime, lastHeard;                         // actual time and uptime; time last heard a node
+    bool hasPosition;                                          // if our position is known
+    int32_t myLatitude, myLongitude;                           // our current position as reported by firmware
+    uint32_t scans;                                            // scanner counter
+    lv_anim_t radar;                                           // radar animation
+    static uint32_t currentNode;                               // current selected node
+    static lv_obj_t *spinnerButton;                            // start button animation
+    static uint32_t traceRouteStartMs;                         // monotonic millis() when trace route started
+    static bool traceRouteRunning;                             // true while trace route spinner countdown is active
+    static uint32_t pinKeys;                                   // number of keys pressed (lock screen)
+    static bool screenLocked;                                  // screen lock active
+    static bool screenUnlockRequest;                           // screen unlock request (via button)
     enum KbdSlide { eKbdHidden, eKbdSliding, eKbdShown };
     static KbdSlide kbdSlideState;                        // slide state of the on-screen keyboard
     static int32_t kbdPanelBaseY;                         // messages panel y at rest (INT32_MIN: not captured yet)
