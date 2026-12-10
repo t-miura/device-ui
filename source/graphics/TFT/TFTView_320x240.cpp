@@ -229,6 +229,13 @@ static void centerSettingsControlText(lv_obj_t *control)
     }
 }
 
+static void compactSettingsDropdownList(lv_event_t *event)
+{
+    lv_obj_t *dropdown = lv_event_get_target_obj(event);
+    if (lv_obj_t *list = lv_dropdown_get_list(dropdown))
+        lv_obj_set_style_text_line_space(list, -2, LV_PART_SELECTED);
+}
+
 static void centerSettingsPanelDescriptions(lv_obj_t *panel)
 {
     if (!panel)
@@ -279,6 +286,8 @@ static void centerSettingsPanelDescriptions(lv_obj_t *panel)
         bool overlapsAccessory = false;
         for (uint32_t j = 0; j < childCount; ++j) {
             lv_obj_t *sibling = lv_obj_get_child(panel, j);
+            if (lv_obj_has_flag(sibling, LV_OBJ_FLAG_HIDDEN))
+                continue;
             if (lv_obj_check_type(sibling, &lv_label_class)) {
                 if (lv_obj_get_width(sibling) * 10 >= panelWidth * 7)
                     continue;
@@ -412,13 +421,7 @@ static void pagerApplySettingsLayout()
                                   objects.settings_reset_panel,
                                   objects.settings_modify_channel_panel,
                                   objects.settings_about_panel,
-                                  objects.mesh_detector_panel,
-                                  objects.signal_scanner_panel,
-                                  objects.trace_route_panel,
-                                  objects.details_panel,
-                                  objects.settings_timezone,
-                                  objects.tools_statistics_panel,
-                                  objects.tools_packet_log_panel};
+                                  objects.settings_timezone};
     for (lv_obj_t *panel : settingsPanels) {
         if (panel)
             lv_obj_tree_walk(panel, pagerCompactSettingsControls, nullptr);
@@ -1929,6 +1932,8 @@ void TFTView_320x240::apply_hotfix(void)
         lv_obj_set_height(dropdown, 25);
         lv_obj_set_style_pad_top(dropdown, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
         lv_obj_set_style_pad_bottom(dropdown, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_set_style_text_line_space(dropdown, -2, LV_PART_MAIN | LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(dropdown, compactSettingsDropdownList, LV_EVENT_READY, nullptr);
     }
     for (lv_obj_t *panel : {objects.settings_username_panel, objects.settings_wifi_panel, objects.settings_modify_channel_panel})
         normalizeSettingsTwoRowForm(panel);
@@ -2150,6 +2155,9 @@ void TFTView_320x240::apply_hotfix(void)
     lv_obj_set_hidden(objects.detector_radar_panel, true);
     lv_obj_set_hidden(objects.detected_node_button, true);
     lv_label_set_text(objects.detector_start_label, _("Start"));
+    lv_obj_set_style_radius(objects.detector_start_button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(objects.signal_scanner_start_button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(objects.trace_route_start_button, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_hidden(objects.detector_start_button_panel, false);
 
     lv_textarea_set_placeholder_text(objects.message_input_area, _("Enter Text ..."));
@@ -10539,6 +10547,14 @@ void TFTView_320x240::setGroupFocus(lv_obj_t *panel)
         if (!touchMap) {
             focusGroupObject(defaultPanelGroup, firstVisibleMapControl());
         }
+    } else if (panel == objects.mesh_detector_panel) {
+        focusGroupObject(defaultPanelGroup, objects.detector_start_button);
+    } else if (panel == objects.signal_scanner_panel) {
+        focusGroupObject(defaultPanelGroup, currentNode && nodeRecord(currentNode) ? objects.signal_scanner_start_button
+                                                                                   : objects.signal_scanner_node_button);
+    } else if (panel == objects.trace_route_panel) {
+        focusGroupObject(defaultPanelGroup, currentNode && nodeRecord(currentNode) ? objects.trace_route_start_button
+                                                                                   : objects.trace_route_to_button);
     } else if (panel == objects.node_details_panel) {
         focusGroupObject(defaultPanelGroup, objects.node_details_panel);
         input_policy::InputContextState::instance().setFocusSemantic(input_policy::FocusSemantic::Scrollable);
