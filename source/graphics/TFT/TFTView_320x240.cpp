@@ -30,6 +30,7 @@
 #include "graphics/view/TFT/Themes.h"
 #include "images.h"
 #include "input/DiacriticRotation.h"
+#include "input/I2CKeyboardInputDriver.h"
 #include "input/InputDriver.h"
 #include "input/KeypadReleaseGuard.h"
 #include "input/policy/InputContextState.h"
@@ -45,7 +46,6 @@
 #endif
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
 #include "device_ui_japanese_dictionary.h"
-#include "input/I2CKeyboardInputDriver.h"
 #endif
 #if defined(INPUTDRIVER_ROTARY_TYPE)
 extern void pagerSetActiveMenuButton(lv_obj_t *button);
