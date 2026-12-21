@@ -16,6 +16,9 @@
 #include "graphics/map/CURLService.h"
 #include "graphics/map/MapPanel.h"
 #include "graphics/map/PMTileService.h"
+#if defined(HAS_QZSS_DCR)
+#include "graphics/map/QzssMapPopup.h"
+#endif
 #include "graphics/map/StorageTileService.h"
 #include "graphics/map/TileProvider.h"
 #include "graphics/map/URLService.h"
@@ -7824,6 +7827,7 @@ void TFTView_320x240::addMessage(lv_obj_t *container, uint32_t msgTime, uint32_t
     snprintf(text + length, sizeof(text) - length, "%s", msg);
     ChatHistory::Entry entry;
     entry.text = text;
+    entry.bodyOffset = length;
     entry.sent = true;
     entry.requestId = requestId;
     entry.status = status;
@@ -7851,6 +7855,40 @@ lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHisto
     lv_obj_set_style_pad_bottom(hiddenPanel, 0, LV_PART_MAIN);
     hiddenPanel->user_data = reinterpret_cast<void *>(static_cast<uintptr_t>(entry.requestId));
     const char *buf = entry.text.c_str();
+#if defined(HAS_QZSS_DCR)
+    std::string displayText;
+    const auto &callbacks = getQzssSettingsUiCallbacks();
+    if (callbacks.read && callbacks.formatMessageForDisplay && callbacks.read(callbacks.context).compactDisplayEnabled &&
+        entry.bodyOffset <= entry.text.size()) {
+        const std::string_view text(entry.text.data(), entry.text.size());
+        const auto body = text.substr(entry.bodyOffset);
+        auto formatted = callbacks.formatMessageForDisplay(callbacks.context, body);
+        if (formatted != body) {
+            displayText.assign(text.substr(0, entry.bodyOffset));
+            displayText.append(formatted);
+            buf = displayText.c_str();
+        }
+    }
+    std::vector<QzssMap::Location> mapLocations;
+    for (uint8_t channel = 0; channel < c_max_channels; ++channel) {
+        if (channelGroup[channel] != container || entry.bodyOffset > entry.text.size())
+            continue;
+        const bool qzssChannel = callbacks.isDisplayChannel ? callbacks.isDisplayChannel(callbacks.context, channel)
+                                                            : (db.channel[channel].has_settings &&
+                                                               strcmp(db.channel[channel].settings.name, "QZSS-DCR") == 0);
+        if (qzssChannel) {
+            mapLocations =
+                QzssMap::parseLocations(std::string_view(entry.text.data(), entry.text.size()).substr(entry.bodyOffset));
+            break;
+        }
+    }
+    if (!mapLocations.empty()) {
+        if (displayText.empty())
+            displayText = buf;
+        displayText.append("\n[地図]");
+        buf = displayText.c_str();
+    }
+#endif
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_FONT)
     const lv_font_t *messageFont = &device_ui_japanese_font;
 #else
@@ -7878,8 +7916,35 @@ lv_obj_t *TFTView_320x240::createChatBubble(lv_obj_t *container, const ChatHisto
         add_style_chat_message_style(textLabel);
     } else {
         add_style_new_message_style(textLabel);
+    }
+#if defined(HAS_QZSS_DCR)
+    if (!mapLocations.empty()) {
+        auto *locations = new std::vector<QzssMap::Location>(std::move(mapLocations));
+        lv_obj_add_event_cb(
+            textLabel,
+            [](lv_event_t *event) {
+                auto locations = *static_cast<std::vector<QzssMap::Location> *>(lv_event_get_user_data(event));
+                if (THIS->hasPosition && QzssMap::validCoordinates(THIS->myLatitude * 1e-7, THIS->myLongitude * 1e-7))
+                    locations.push_back({THIS->myLatitude * 1e-7, THIS->myLongitude * 1e-7, "Here", true});
+                if (!THIS->map) {
+                    THIS->loadMap();
+                    if (THIS->activePanel != objects.map_panel)
+                        lv_obj_add_flag(objects.map_panel, LV_OBJ_FLAG_HIDDEN);
+                }
+                QzssMap::showPopup(std::move(locations), THIS->storage);
+            },
+            LV_EVENT_CLICKED, locations);
+        lv_obj_add_event_cb(
+            textLabel,
+            [](lv_event_t *event) { delete static_cast<std::vector<QzssMap::Location> *>(lv_event_get_user_data(event)); },
+            LV_EVENT_DELETE, locations);
+    } else
+#endif
+        if (!entry.sent) {
         lv_obj_add_event_cb(textLabel, ui_event_chatNodeButton, LV_EVENT_CLICKED,
                             reinterpret_cast<void *>(static_cast<uintptr_t>(entry.node)));
+    }
+    if (!entry.sent) {
         lv_obj_add_event_cb(textLabel, ui_event_chatNodeButton, LV_EVENT_KEY,
                             reinterpret_cast<void *>(static_cast<uintptr_t>(entry.node)));
     }
@@ -7972,6 +8037,29 @@ void TFTView_320x240::appendChatEntry(lv_obj_t *container, ChatHistory::Entry en
     const bool follow =
         ownMessage || !history.opened ||
         (history.atLatest() && (visible ? lv_obj_get_scroll_bottom(container) <= 20 : history.scrollY == INT32_MAX));
+#if defined(HAS_QZSS_DCR)
+    const auto &callbacks = getQzssSettingsUiCallbacks();
+    if (callbacks.mergeMessagePart) {
+        for (uint8_t ch = 0; ch < c_max_channels; ++ch) {
+            if (channelGroup[ch] != container)
+                continue;
+            const bool qzssChannel = callbacks.isDisplayChannel
+                                         ? callbacks.isDisplayChannel(callbacks.context, ch)
+                                         : (db.channel[ch].has_settings && strcmp(db.channel[ch].settings.name, "QZSS-DCR") == 0);
+            if (!qzssChannel)
+                continue;
+            const size_t merged = history.mergeQzssEntry(entry, [&](auto &parts, auto body, auto &combined) {
+                return callbacks.mergeMessagePart(callbacks.context, parts, body, combined);
+            });
+            if (merged != SIZE_MAX) {
+                if (visible && merged >= history.first() && merged < history.last())
+                    renderChat(container, follow, previousFirst);
+                return;
+            }
+            break;
+        }
+    }
+#endif
     history.append(std::move(entry), follow);
     if (!visible || !follow)
         return;
@@ -9801,7 +9889,7 @@ void TFTView_320x240::newMessage(uint32_t from, uint32_t to, uint8_t ch, const c
     sprintf(&buf[pos], "%s", msg);
 
     // place message into container
-    newMessage(from, container, ch, buf);
+    newMessage(from, container, ch, buf, pos);
 
     if (!restore) {
         // display msg popup if not already viewing the messages
@@ -9835,10 +9923,11 @@ void TFTView_320x240::newMessage(uint32_t from, uint32_t to, uint8_t ch, const c
  * @param ch
  * @param msg
  */
-void TFTView_320x240::newMessage(uint32_t nodeNum, lv_obj_t *container, uint8_t ch, const char *msg)
+void TFTView_320x240::newMessage(uint32_t nodeNum, lv_obj_t *container, uint8_t ch, const char *msg, size_t bodyOffset)
 {
     ChatHistory::Entry entry;
     entry.text = msg;
+    entry.bodyOffset = bodyOffset;
     entry.node = nodeNum;
     appendChatEntry(container, std::move(entry));
 }
@@ -9907,7 +9996,7 @@ void TFTView_320x240::restoreMessage(const LogMessage &msg)
 
         lv_obj_t *container = newMessageContainer(msg.from, msg.to, msg.ch);
         lv_obj_set_hidden(container, true);
-        newMessage(msg.from, container, msg.ch, buf);
+        newMessage(msg.from, container, msg.ch, buf, pos + len);
     }
 }
 

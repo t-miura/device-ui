@@ -4,6 +4,7 @@
 #include "util/LogMessage.h"
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class ChatHistory
@@ -15,6 +16,8 @@ class ChatHistory
         uint32_t requestId = 0;
         LogMessage::MsgStatus status = LogMessage::eNone;
         bool sent = false;
+        size_t bodyOffset = 0;
+        std::vector<std::string> qzssParts;
     };
     static constexpr size_t window = 100;
     static constexpr size_t step = 25;
@@ -24,6 +27,27 @@ class ChatHistory
         entries.push_back(std::move(entry));
         if (follow)
             latest();
+    }
+    template <typename Merge> size_t mergeQzssEntry(Entry &entry, Merge merge)
+    {
+        const std::string_view body(entry.text.data() + entry.bodyOffset, entry.text.size() - entry.bodyOffset);
+        std::string combined;
+        const size_t first = entries.size() > 128 ? entries.size() - 128 : 0;
+        for (size_t index = entries.size(); index > first; --index) {
+            auto &candidate = entries[index - 1];
+            if (candidate.node != entry.node || candidate.sent != entry.sent || candidate.qzssParts.empty())
+                continue;
+            if (merge(candidate.qzssParts, body, combined)) {
+                candidate.text.resize(candidate.bodyOffset);
+                candidate.text.append(combined.data(), combined.size());
+                return index - 1;
+            }
+        }
+        if (merge(entry.qzssParts, body, combined)) {
+            entry.text.resize(entry.bodyOffset);
+            entry.text.append(combined.data(), combined.size());
+        }
+        return SIZE_MAX;
     }
     void latest()
     {
