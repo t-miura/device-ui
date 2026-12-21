@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graphics/common/NodeStore.h"
+#include "graphics/common/QzssUiState.h"
 #include "graphics/common/VisibleNodeIndex.h"
 #include "lvgl.h"
 
@@ -32,6 +33,9 @@ struct NodeListRenderContext {
     bool highlightTelemetry = false;
     bool highlightIaq = false;
     char highlightName[64]{};
+    void *qzssContext = nullptr;
+    uint8_t (*qzssSatelliteId)(void *, uint32_t) = nullptr;
+    bool (*qzssReadStatus)(void *, uint8_t, QzssSatelliteUiState &) = nullptr;
 };
 
 struct ReusableRow {

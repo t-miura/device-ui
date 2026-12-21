@@ -1,5 +1,7 @@
 #pragma once
 
+#include "graphics/common/QzssUiState.h"
+#include <atomic>
 #include <stdint.h>
 
 class DisplayDriverConfig;
@@ -23,6 +25,10 @@ class DeviceGUI
     virtual void wakeUp(void);
     virtual bool prepareShutdown(uint32_t timeoutMs) { return true; }
     virtual void toggleDisplay(void);
+    void wakeDisplayForMessage(uint32_t durationMs = 5000);
+    void cancelMessageDisplayWake();
+    void setQzssSettingsUiCallbacks(const QzssSettingsUiCallbacks &callbacks) { qzssSettingsUiCallbacks = callbacks; }
+    const QzssSettingsUiCallbacks &getQzssSettingsUiCallbacks() const { return qzssSettingsUiCallbacks; }
     virtual void triggerHeartbeat(void) {}
     // called to inform view to do screen blanking
     virtual void blankScreen(bool enable) {}
@@ -37,4 +43,17 @@ class DeviceGUI
   protected:
     DisplayDriver *displaydriver;
     InputDriver *inputdriver;
+
+  private:
+    void serviceMessageDisplayWake();
+    std::atomic<uint32_t> messageDisplayWakeRequestMs{0};
+    QzssSettingsUiCallbacks qzssSettingsUiCallbacks{};
+    std::atomic<bool> cancelMessageDisplayWakeRequest{false};
+    bool messageDisplayWakeActive = false;
+    bool messageDisplayWakeAwaitingWake = false;
+    bool messageDisplayWakeTimedOut = false;
+    uint32_t messageDisplayWakeStartedAt = 0;
+    uint32_t messageDisplayWakeDurationMs = 0;
+    uint16_t messageDisplayWakeOriginalTimeout = 0;
+    uint16_t messageDisplayWakeTimeout = 0;
 };

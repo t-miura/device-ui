@@ -4,9 +4,6 @@
 #if __has_include("configuration.h")
 #include "configuration.h"
 #endif
-#if defined(HAS_QZSS_DCR)
-#include "gps/QzssDcr.h"
-#endif
 #include "Arduino.h"
 #include "graphics/common/BatteryLevel.h"
 #include "graphics/common/LoRaPresets.h"
@@ -25,6 +22,9 @@
 #include "graphics/view/TFT/DropdownKeyNavigation.h"
 #include "graphics/view/TFT/KeyBubbleNavigation.h"
 #include "graphics/view/TFT/NavigationPanelLayout.h"
+#if defined(HAS_QZSS_DCR)
+#include "graphics/view/TFT/QzssSettingsPanel.h"
+#endif
 #include "graphics/view/TFT/TFTView_Debug.h"
 #include "graphics/view/TFT/TextareaEditContext.h"
 #include "graphics/view/TFT/Themes.h"
@@ -108,92 +108,6 @@ static void sendAlertRingtone(ViewController *controller, uint8_t tone, uint32_t
                                      static_cast<int>(colon - rtttl), rtttl, static_cast<unsigned>(alertVolume), colon);
     controller->sendConfig(length >= 0 && static_cast<size_t>(length) < sizeof(ringtoneWithVolume) ? ringtoneWithVolume : rtttl,
                            nodeId);
-}
-#endif
-
-#if defined(HAS_QZSS_DCR)
-static lv_obj_t *muiM10QzssLabel = nullptr;
-
-static void muiRefreshQzssStatus()
-{
-    if (!muiM10QzssLabel)
-        return;
-
-#if defined(MESHTASTIC_DEVICE_UI_HIDE_QZSS_DCR_LABEL)
-    constexpr char dcrLabel[] = "";
-#else
-    constexpr char dcrLabel[] = "DCR:";
-#endif
-    char status[96];
-    std::snprintf(status, sizeof(status), "#808080 M10:NONE QZSS:-- %s--#", dcrLabel);
-    if (QzssDcr::isUbloxM10Detected()) {
-        const bool enabled = QzssDcr::isEnabled();
-        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
-        uint8_t satelliteCount = 0;
-        const bool hasReport = enabled && QzssDcr::getSatelliteStatus(satellites, satelliteCount);
-
-        const char *qzssColor = "808080";
-        const char *dcrColor = "808080";
-        char qzssStatus[16] = "QZSS:--";
-        char dcrStatus[32];
-        std::snprintf(dcrStatus, sizeof(dcrStatus), "%s--", dcrLabel);
-        if (enabled) {
-            if (!hasReport) {
-                qzssColor = "FFAB00";
-                std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:WAIT");
-            } else if (satelliteCount == 0) {
-                qzssColor = "FFAB00";
-                std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:0");
-            } else {
-                qzssColor = "00C853";
-                std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:%u", static_cast<unsigned>(satelliteCount));
-            }
-
-            uint8_t capturedSvId = 0;
-            uint8_t ageSeconds = 0;
-            if (QzssDcr::getCapturedSatellite(capturedSvId, &ageSeconds)) {
-                dcrColor = "00C853";
-                std::snprintf(dcrStatus, sizeof(dcrStatus), "%sRX Q%u %us", dcrLabel, static_cast<unsigned>(capturedSvId),
-                              static_cast<unsigned>(ageSeconds));
-            } else {
-                dcrColor = "FFAB00";
-                std::snprintf(dcrStatus, sizeof(dcrStatus), "%sWAIT", dcrLabel);
-            }
-        } else {
-            std::snprintf(dcrStatus, sizeof(dcrStatus), "%sOFF", dcrLabel);
-        }
-
-        std::snprintf(status, sizeof(status), "#00C853 M10:OK# #%s %s# #%s %s#", qzssColor, qzssStatus, dcrColor, dcrStatus);
-    }
-    if (std::strcmp(lv_label_get_text(muiM10QzssLabel), status) != 0)
-        lv_label_set_text(muiM10QzssLabel, status);
-
-    lv_obj_t *gpsLabel = objects.home_location_label;
-    lv_obj_t *gpsParent = lv_obj_get_parent(gpsLabel);
-    const int32_t width = lv_obj_get_content_width(gpsParent) - lv_obj_get_x(gpsLabel);
-    if (width > 0 && lv_obj_get_style_width(muiM10QzssLabel, LV_PART_MAIN) != width)
-        lv_obj_set_width(muiM10QzssLabel, width);
-
-    const lv_font_t *gpsFont = lv_obj_get_style_text_font(gpsLabel, LV_PART_MAIN);
-    const lv_coord_t gpsLineSpacing = lv_font_get_line_height(gpsFont) + lv_obj_get_style_text_line_space(gpsLabel, LV_PART_MAIN);
-#if defined(T_LORA_PAGER) || defined(T_DECK)
-    const lv_font_t *statusFont = lv_obj_get_style_text_font(muiM10QzssLabel, LV_PART_MAIN);
-    const lv_coord_t statusLineHeight = lv_font_get_line_height(statusFont);
-    const lv_coord_t statusBlockOffset = -(statusLineHeight / 2);
-    if (lv_obj_get_style_translate_y(gpsLabel, LV_PART_MAIN) != statusBlockOffset)
-        lv_obj_set_style_translate_y(gpsLabel, statusBlockOffset, LV_PART_MAIN | LV_STATE_DEFAULT);
-#endif
-    lv_area_t gpsTextArea;
-    lv_area_t statusArea;
-    lv_obj_get_content_coords(gpsLabel, &gpsTextArea);
-    lv_obj_get_coords(muiM10QzssLabel, &statusArea);
-    if (statusArea.x1 != gpsTextArea.x1 || statusArea.y1 != gpsTextArea.y1 + gpsLineSpacing)
-        lv_obj_align_to(muiM10QzssLabel, gpsLabel, LV_ALIGN_TOP_LEFT, 0, gpsLineSpacing);
-}
-
-static void muiQzssStatusTimer(lv_timer_t *)
-{
-    muiRefreshQzssStatus();
 }
 #endif
 
@@ -1353,9 +1267,7 @@ void TFTView_320x240::init_screens(void)
     state = MeshtasticView::eInitDone;
     ILOG_DEBUG("TFTView_320x240 init done.");
 #if defined(HAS_QZSS_DCR)
-    lv_obj_update_layout(objects.home_location_label);
-    muiRefreshQzssStatus();
-    lv_timer_create(muiQzssStatusTimer, 1000, nullptr);
+    startQzssStatus();
 #endif
 }
 
@@ -2422,22 +2334,7 @@ void TFTView_320x240::ui_events_init(void)
 #endif
 #if defined(HAS_QZSS_DCR)
     lv_obj_add_event_cb(objects.home_location_button, this->ui_event_LocationButton, LV_EVENT_SHORT_CLICKED, NULL);
-    muiM10QzssLabel = lv_label_create(lv_obj_get_parent(objects.home_location_label));
-    lv_obj_add_flag(muiM10QzssLabel, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_set_size(muiM10QzssLabel, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    const uint32_t qzssScreenWidth = lv_display_get_horizontal_resolution(displaydriver->getDisplay());
-    const lv_font_t *qzssFont =
-        qzssScreenWidth <= 320 ? &ui_font_montserrat_12 : lv_obj_get_style_text_font(objects.home_location_label, LV_PART_MAIN);
-    lv_obj_set_style_text_font(muiM10QzssLabel, qzssFont, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_color(muiM10QzssLabel, lv_obj_get_style_bg_color(objects.home_location_label, LV_PART_MAIN),
-                              LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_bg_opa(muiM10QzssLabel, lv_obj_get_style_bg_opa(objects.home_location_label, LV_PART_MAIN),
-                            LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_line_space(muiM10QzssLabel, lv_obj_get_style_text_line_space(objects.home_location_label, LV_PART_MAIN),
-                                     LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_align(muiM10QzssLabel, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_label_set_recolor(muiM10QzssLabel, true);
-    lv_label_set_long_mode(muiM10QzssLabel, LV_LABEL_LONG_CLIP);
+    createQzssStatus(displaydriver->getDisplay());
 #endif
     lv_obj_add_event_cb(objects.home_wlan_button, this->ui_event_WLANButton, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(objects.home_mqtt_button, this->ui_event_MQTTButton, LV_EVENT_ALL, NULL);
@@ -3914,8 +3811,12 @@ void TFTView_320x240::ui_event_LocationButton(lv_event_t *e)
     lv_event_code_t event_code = lv_event_get_code(e);
 #if defined(HAS_QZSS_DCR)
     if (event_code == LV_EVENT_SHORT_CLICKED && THIS->configComplete && THIS->activeSettings == eNone) {
-        QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
-        muiRefreshQzssStatus();
+        const auto &callbacks = THIS->getQzssSettingsUiCallbacks();
+        if (callbacks.read && callbacks.setReceptionEnabled) {
+            const auto state = callbacks.read(callbacks.context);
+            callbacks.setReceptionEnabled(callbacks.context, !state.receptionEnabled);
+        }
+        refreshQzssStatus();
         return;
     }
 #endif
@@ -6263,8 +6164,9 @@ void TFTView_320x240::ui_event_node_details(lv_event_t *e)
 {
 #if defined(HAS_QZSS_DCR)
     const uint32_t nodeNum = THIS->currentNode;
-    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
-        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+    const auto &callbacks = THIS->getQzssSettingsUiCallbacks();
+    const uint8_t svId = callbacks.satelliteIdForNode ? callbacks.satelliteIdForNode(callbacks.context, nodeNum) : 0;
+    if (svId) {
         const NodeRecord *record = THIS->nodeRecord(nodeNum);
         if (record) {
             THIS->setNodeImage(nodeNum, static_cast<MeshtasticView::eRole>(record->user.role), record->unmessagable,
@@ -6273,9 +6175,8 @@ void TFTView_320x240::ui_event_node_details(lv_event_t *e)
             lv_label_set_text(objects.node_details_name_short_label, THIS->nodeShortName(nodeNum));
             lv_label_set_text(objects.node_details_battery_label, "");
 
-            QzssDcr::SatelliteReceptionStatus status{};
-            const uint8_t svId = static_cast<uint8_t>(nodeNum - QzssDcr::MICHIBIKI_NODE_NUM_BASE);
-            if (QzssDcr::getSatelliteReceptionStatus(svId, status)) {
+            QzssSatelliteUiState status{};
+            if (callbacks.readSatelliteStatus && callbacks.readSatelliteStatus(callbacks.context, svId, status)) {
                 char signalText[32] = {};
                 if (status.cno && status.hasL1S) {
                     std::snprintf(signalText, sizeof(signalText), "C/N0 %u MT%u", static_cast<unsigned>(status.cno),
@@ -10682,6 +10583,10 @@ NodeListRenderContext TFTView_320x240::nodeListRenderContext(void) const
     context.highlightTelemetry = lv_obj_has_state(objects.nodes_hl_telemetry_switch, LV_STATE_CHECKED);
     context.highlightIaq = lv_obj_has_state(objects.nodes_hliaq_switch, LV_STATE_CHECKED);
     std::snprintf(context.highlightName, sizeof(context.highlightName), "%s", lv_textarea_get_text(objects.nodes_hl_name_area));
+    const auto &callbacks = getQzssSettingsUiCallbacks();
+    context.qzssContext = callbacks.context;
+    context.qzssSatelliteId = callbacks.satelliteIdForNode;
+    context.qzssReadStatus = callbacks.readSatelliteStatus;
     return context;
 }
 
@@ -10904,7 +10809,8 @@ bool TFTView_320x240::nodeCanDelete(NodeId id) const
         return false;
     }
 #if defined(HAS_QZSS_DCR)
-    if (id > QzssDcr::MICHIBIKI_NODE_NUM_BASE && id <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+    const auto &callbacks = getQzssSettingsUiCallbacks();
+    if (callbacks.satelliteIdForNode && callbacks.satelliteIdForNode(callbacks.context, id)) {
         return false;
     }
 #endif
@@ -10972,8 +10878,8 @@ void TFTView_320x240::setNodeImage(uint32_t nodeNum, eRole role, bool unmessagab
 {
     const void *source = &img_node_client_image;
 #if defined(HAS_QZSS_DCR)
-    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
-        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+    const auto &callbacks = getQzssSettingsUiCallbacks();
+    if (callbacks.satelliteIdForNode && callbacks.satelliteIdForNode(callbacks.context, nodeNum)) {
         NodeListRowPresentation::applyNodeImage(img, nodeNum, &img_home_location_button_image, false, true);
         lv_obj_set_style_image_recolor(img, lv_color_hex(0x000000), LV_PART_MAIN | LV_STATE_DEFAULT);
         lv_obj_set_style_image_recolor_opa(img, 255, LV_PART_MAIN | LV_STATE_DEFAULT);
@@ -11322,6 +11228,9 @@ void TFTView_320x240::task_handler(void)
     saveKeyboardBacklightPrefsIfDirty();
 
     if (screensInitialised) {
+#if defined(HAS_QZSS_DCR)
+        serviceQzssSettings(getQzssSettingsUiCallbacks());
+#endif
 
         if (map && activePanel == objects.map_panel)
             map->task_handler();

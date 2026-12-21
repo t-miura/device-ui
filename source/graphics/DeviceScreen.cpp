@@ -87,6 +87,21 @@ void DeviceScreen::forceWakeup(void)
     gui->getDisplayDriver()->forceWakeup();
 }
 
+void DeviceScreen::wakeDisplayForMessage(uint32_t durationMs)
+{
+    gui->wakeDisplayForMessage(durationMs);
+}
+
+void DeviceScreen::cancelMessageDisplayWake()
+{
+    gui->cancelMessageDisplayWake();
+}
+
+void DeviceScreen::setQzssSettingsUiCallbacks(const QzssSettingsUiCallbacks &callbacks)
+{
+    gui->setQzssSettingsUiCallbacks(callbacks);
+}
+
 bool DeviceScreen::prepareShutdown(uint32_t timeoutMs)
 {
     return gui->prepareShutdown(timeoutMs);

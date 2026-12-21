@@ -1,7 +1,4 @@
 #include "graphics/view/TFT/VirtualNodeList.h"
-#if defined(HAS_QZSS_DCR)
-#include "gps/QzssDcr.h"
-#endif
 
 #include "core/lv_group_private.h"
 #include "fonts.h"
@@ -50,7 +47,9 @@ bool sameRenderContext(const NodeListRenderContext &left, const NodeListRenderCo
            left.ownLatitude == right.ownLatitude && left.ownLongitude == right.ownLongitude &&
            left.metricUnits == right.metricUnits && left.highlightActiveChat == right.highlightActiveChat &&
            left.highlightPosition == right.highlightPosition && left.highlightTelemetry == right.highlightTelemetry &&
-           left.highlightIaq == right.highlightIaq && std::strcmp(left.highlightName, right.highlightName) == 0;
+           left.highlightIaq == right.highlightIaq && std::strcmp(left.highlightName, right.highlightName) == 0 &&
+           left.qzssContext == right.qzssContext && left.qzssSatelliteId == right.qzssSatelliteId &&
+           left.qzssReadStatus == right.qzssReadStatus;
 }
 
 template <size_t Size> void setRowText(lv_obj_t *label, char (&storage)[Size], const char *text)
@@ -164,21 +163,14 @@ void moveGroupButtonToTail(lv_group_t *group, lv_obj_t *button)
     }
 }
 
-void setRoleImage(const NodeRecord &record, lv_obj_t *img)
+void setRoleImage(const NodeRecord &record, lv_obj_t *img, bool qzssNode)
 {
     const void *source = &img_node_client_image;
     bool visualUnmessagable = record.unmessagable;
-    bool qzssNode = false;
-#if defined(HAS_QZSS_DCR)
-    const uint32_t nodeNum = static_cast<uint32_t>(record.id);
-    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
-        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
+    if (qzssNode) {
         source = &img_home_location_button_image;
         visualUnmessagable = false;
-        qzssNode = true;
-    } else
-#endif
-        if (record.unmessagable) {
+    } else if (record.unmessagable) {
         source = &img_unmessagable_image;
     } else {
         switch (record.user.role) {
@@ -892,7 +884,8 @@ void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool i
     lv_obj_set_user_data(row.btn, reinterpret_cast<void *>(static_cast<uintptr_t>(record.id)));
     lv_obj_set_user_data(row.lblPos1, reinterpret_cast<void *>(static_cast<uintptr_t>(record.id)));
 
-    setRoleImage(record, row.img);
+    const uint8_t svId = renderContext.qzssSatelliteId ? renderContext.qzssSatelliteId(renderContext.qzssContext, record.id) : 0;
+    setRoleImage(record, row.img, svId != 0);
     if (!record.hasKey || record.hasBadKey) {
         lv_obj_set_style_border_color(row.img, lv_color_hex(0xff5555), LV_PART_MAIN);
     } else if (!record.unmessagable) {
@@ -942,12 +935,9 @@ void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool i
     lv_label_set_text_static(row.lblLh, row.lastHeardText);
 
     bool hasQzssSignal = false;
-#if defined(HAS_QZSS_DCR)
-    const uint32_t nodeNum = static_cast<uint32_t>(record.id);
-    if (nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE &&
-        nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES) {
-        QzssDcr::SatelliteReceptionStatus status{};
-        if (QzssDcr::getSatelliteReceptionStatus(static_cast<uint8_t>(nodeNum - QzssDcr::MICHIBIKI_NODE_NUM_BASE), status)) {
+    if (svId && renderContext.qzssReadStatus) {
+        QzssSatelliteUiState status{};
+        if (renderContext.qzssReadStatus(renderContext.qzssContext, svId, status)) {
             char ageText[8] = {};
             if (status.hasL1S) {
                 formatQzssAge(status.lastL1SAgeSeconds, ageText, sizeof(ageText));
@@ -966,7 +956,6 @@ void VirtualNodeList::bindRow(ReusableRow &row, const NodeRecord &record, bool i
             hasQzssSignal = true;
         }
     }
-#endif
     if (!hasQzssSignal) {
         if (record.id == renderContext.ownNode && record.hasDeviceMetrics) {
             std::snprintf(row.signalText, sizeof(row.signalText), _("Util %0.1f%%  Air %0.1f%%"),
@@ -1344,24 +1333,20 @@ bool VirtualNodeList::refreshNode(NodeId id, uint32_t now, const NodeListRenderC
 
 void VirtualNodeList::refreshQzssRows()
 {
-#if defined(HAS_QZSS_DCR)
-    if (!currentStore)
+    if (!currentStore || !renderContext.qzssSatelliteId)
         return;
 
     for (auto &row : rowPool) {
         if (!row.boundId || !row.panel || lv_obj_has_flag(row.panel, LV_OBJ_FLAG_HIDDEN))
             continue;
 
-        const uint32_t nodeNum = static_cast<uint32_t>(row.boundId);
-        if (nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE ||
-            nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES)
+        if (!renderContext.qzssSatelliteId(renderContext.qzssContext, row.boundId))
             continue;
 
         const auto *record = currentStore->find(row.boundId);
         if (record)
             bindRow(row, *record, rowShowsExpandedDetails(row.boundId));
     }
-#endif
 }
 
 void VirtualNodeList::scrollEventCallback(lv_event_t *e)

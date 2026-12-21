@@ -27,9 +27,13 @@ class IClientBase
 
     virtual bool send(meshtastic_ToRadio &&to) = 0;
     virtual meshtastic_FromRadio receive(void) = 0;
-    virtual ~IClientBase(){};
+    virtual uint32_t resolvePacketRxTime(const meshtastic_MeshPacket &packet) const
+    {
+        return packet.has_rx_time ? packet.rx_time : 0;
+    }
+    virtual ~IClientBase() {};
 
-    virtual void task_handler(void){};
+    virtual void task_handler(void) {};
     virtual void setNotifyCallback(NotifyCallback notifyConnectionStatus) = 0;
 
   protected:

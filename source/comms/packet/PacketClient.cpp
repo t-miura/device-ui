@@ -12,7 +12,7 @@ void PacketClient::init(void)
     connect(sharedQueue);
 }
 
-PacketClient::PacketClient() : queue(nullptr) {}
+PacketClient::PacketClient(RxTimeResolver resolver) : queue(nullptr), rxTimeResolver(resolver) {}
 
 bool PacketClient::connect(void)
 {
@@ -67,6 +67,11 @@ meshtastic_FromRadio PacketClient::receive(void)
         }
     }
     return meshtastic_FromRadio();
+}
+
+uint32_t PacketClient::resolvePacketRxTime(const meshtastic_MeshPacket &packet) const
+{
+    return rxTimeResolver ? rxTimeResolver(packet) : IClientBase::resolvePacketRxTime(packet);
 }
 
 bool PacketClient::hasData() const

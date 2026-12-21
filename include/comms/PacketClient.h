@@ -12,7 +12,8 @@ class SharedQueue;
 class PacketClient : public IClientBase
 {
   public:
-    PacketClient();
+    using RxTimeResolver = uint32_t (*)(const meshtastic_MeshPacket &);
+    explicit PacketClient(RxTimeResolver rxTimeResolver = nullptr);
     void init(void) override;
     bool connect(void) override;
     bool disconnect(void) override;
@@ -20,12 +21,13 @@ class PacketClient : public IClientBase
     bool isStandalone(void) override;
     bool send(meshtastic_ToRadio &&to) override;
     meshtastic_FromRadio receive(void) override;
+    uint32_t resolvePacketRxTime(const meshtastic_MeshPacket &packet) const override;
 
     virtual bool hasData() const;
     virtual bool available() const;
 
-    void task_handler(void) override{};
-    void setNotifyCallback(NotifyCallback notifyConnectionStatus) override{};
+    void task_handler(void) override {};
+    void setNotifyCallback(NotifyCallback notifyConnectionStatus) override {};
     virtual ~PacketClient() = default;
 
   protected:
@@ -34,4 +36,5 @@ class PacketClient : public IClientBase
   private:
     volatile bool is_connected = false;
     SharedQueue *queue;
+    RxTimeResolver rxTimeResolver;
 };

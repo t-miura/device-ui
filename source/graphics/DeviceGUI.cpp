@@ -788,9 +788,78 @@ void DeviceGUI::toggleDisplay(void)
     displaydriver->toggleDisplay();
 }
 
+void DeviceGUI::wakeDisplayForMessage(uint32_t durationMs)
+{
+    if (durationMs)
+        messageDisplayWakeRequestMs.store(durationMs, std::memory_order_release);
+}
+
+void DeviceGUI::cancelMessageDisplayWake()
+{
+    messageDisplayWakeRequestMs.store(0, std::memory_order_release);
+    cancelMessageDisplayWakeRequest.store(true, std::memory_order_release);
+}
+
+void DeviceGUI::serviceMessageDisplayWake()
+{
+    if (!displaydriver)
+        return;
+
+    if (cancelMessageDisplayWakeRequest.exchange(false, std::memory_order_acq_rel)) {
+        messageDisplayWakeRequestMs.store(0, std::memory_order_release);
+        if (messageDisplayWakeActive && displaydriver->getScreenTimeout() == messageDisplayWakeTimeout)
+            displaydriver->setScreenTimeout(messageDisplayWakeOriginalTimeout);
+        messageDisplayWakeActive = false;
+        messageDisplayWakeAwaitingWake = false;
+        messageDisplayWakeTimedOut = false;
+        return;
+    }
+
+    const uint32_t requestedDuration = messageDisplayWakeRequestMs.exchange(0, std::memory_order_acq_rel);
+    if (requestedDuration && displaydriver->isPowersaving()) {
+        const uint32_t requestedSeconds = requestedDuration / 1000U + (requestedDuration % 1000U != 0);
+        const uint16_t timeout = static_cast<uint16_t>(requestedSeconds > 65535U ? 65535U : requestedSeconds);
+        if (!messageDisplayWakeActive || displaydriver->getScreenTimeout() != timeout)
+            messageDisplayWakeOriginalTimeout = displaydriver->getScreenTimeout();
+        messageDisplayWakeTimeout = timeout;
+        messageDisplayWakeDurationMs = requestedDuration;
+        messageDisplayWakeActive = true;
+        messageDisplayWakeAwaitingWake = true;
+        messageDisplayWakeTimedOut = false;
+        displaydriver->setScreenTimeout(timeout);
+        if (auto *display = displaydriver->getDisplay())
+            lv_display_trigger_activity(display);
+        displaydriver->forceWakeup();
+    }
+
+    if (!messageDisplayWakeActive)
+        return;
+
+    const bool powersaving = displaydriver->isPowersaving();
+    if (messageDisplayWakeAwaitingWake && !powersaving) {
+        messageDisplayWakeAwaitingWake = false;
+        messageDisplayWakeStartedAt = lv_tick_get();
+    } else if (messageDisplayWakeTimedOut && powersaving) {
+        if (displaydriver->getScreenTimeout() == messageDisplayWakeTimeout)
+            displaydriver->setScreenTimeout(messageDisplayWakeOriginalTimeout);
+        messageDisplayWakeActive = false;
+        messageDisplayWakeTimedOut = false;
+    } else if (!messageDisplayWakeAwaitingWake && lv_tick_elaps(messageDisplayWakeStartedAt) >= messageDisplayWakeDurationMs) {
+        if (powersaving) {
+            if (displaydriver->getScreenTimeout() == messageDisplayWakeTimeout)
+                displaydriver->setScreenTimeout(messageDisplayWakeOriginalTimeout);
+            messageDisplayWakeActive = false;
+            messageDisplayWakeTimedOut = false;
+        } else {
+            messageDisplayWakeTimedOut = true;
+        }
+    }
+}
+
 void DeviceGUI::task_handler(void)
 {
     displaydriver->task_handler();
+    serviceMessageDisplayWake();
 #if defined(INPUTDRIVER_ROTARY_TYPE)
     if (pagerRotaryDriver)
         pagerRotaryDriver->task_handler();

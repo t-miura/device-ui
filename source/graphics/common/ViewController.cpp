@@ -2,9 +2,6 @@
 #include "graphics/common/MeshtasticView.h"
 #include "util/ILog.h"
 #include "util/LogMessage.h"
-#if __has_include("UptimeClock.h")
-#include "UptimeClock.h"
-#endif
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -956,20 +953,7 @@ bool ViewController::packetReceived(const meshtastic_MeshPacket &p)
     } else if (p.hop_start > 0) {
         view->updateHopsAway(p.from, p.hop_start - p.hop_limit);
     }
-    uint32_t receivedAt = p.rx_time;
-    if (!p.has_rx_time) {
-#if __has_include("UptimeClock.h")
-        const uint32_t nowUptime = Time::getUptimeSecs();
-        time_t now;
-        time(&now);
-        if (!receivedAt || receivedAt > nowUptime || now < (time_t)(nowUptime - receivedAt))
-            receivedAt = 0;
-        else
-            receivedAt = (uint32_t)(now - (nowUptime - receivedAt));
-#else
-        receivedAt = 0;
-#endif
-    }
+    uint32_t receivedAt = client ? client->resolvePacketRxTime(p) : (p.has_rx_time ? p.rx_time : 0);
     view->updateLastHeard(p.from, receivedAt);
 
     switch (p.decoded.portnum) {

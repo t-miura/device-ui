@@ -4,6 +4,7 @@
 #include "graphics/DeviceGUI.h"
 #include "graphics/driver/DisplayDriverConfig.h"
 #include "util/ISpiLock.h"
+#include <cstdint>
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include "esp_sleep.h"
@@ -34,6 +35,9 @@ class DeviceScreen
     void task_handler(void);
     void toggleDisplay(void);
     void forceWakeup(void);
+    void wakeDisplayForMessage(uint32_t durationMs = 5000);
+    void cancelMessageDisplayWake();
+    void setQzssSettingsUiCallbacks(const QzssSettingsUiCallbacks &callbacks);
     bool prepareShutdown(uint32_t timeoutMs = 1000);
 
     /** The display driver behind this screen, for hosts that drive it directly. */
