@@ -373,6 +373,13 @@ bool ViewController::sendConfig(const char ringtone[230], uint32_t nodeId)
     return sendAdminMessage(adminMsg, nodeId ? nodeId : myNodeNum);
 }
 
+bool ViewController::playRingtone(uint32_t nodeId)
+{
+    return sendAdminMessage(meshtastic_AdminMessage{.which_payload_variant = meshtastic_AdminMessage_play_ringtone_request_tag,
+                                                    .play_ringtone_request = true},
+                            nodeId ? nodeId : myNodeNum);
+}
+
 bool ViewController::sendConfig(meshtastic_ModuleConfig_StoreForwardConfig &&storeForward, uint32_t nodeId)
 {
     return sendAdminMessage(

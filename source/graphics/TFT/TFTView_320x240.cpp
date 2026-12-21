@@ -78,9 +78,14 @@ static lv_obj_t *alertBannerLabel = nullptr;
 static lv_obj_t *alertBannerSwitch = nullptr;
 static lv_obj_t *kbBacklightLabel = nullptr;
 static lv_obj_t *kbBacklightSwitch = nullptr;
+static char configuredRingtone[231] = {};
+static char alertRingtoneDialogOriginal[231] = {};
+static bool alertRingtonePreviewChanged = false;
+static bool alertRingtoneDropdownInitializing = false;
 #if defined(USE_I2S_BUZZER)
 static constexpr uint8_t defaultAlertVolume = 50;
 static uint8_t alertVolume = defaultAlertVolume;
+static uint8_t alertRingtoneDialogOriginalVolume = defaultAlertVolume;
 static lv_obj_t *alertVolumeSlider = nullptr;
 static lv_obj_t *alertVolumeLabel = nullptr;
 #endif
@@ -88,6 +93,31 @@ static lv_obj_t *alertVolumeLabel = nullptr;
 static lv_obj_t *alertVibraLabel = nullptr;
 static lv_obj_t *alertVibraSwitch = nullptr;
 #endif
+
+static void copyRingtone(char destination[231], const char *source)
+{
+    const size_t length = std::min(std::strlen(source), static_cast<size_t>(230));
+    std::memcpy(destination, source, length);
+    destination[length] = '\0';
+}
+
+static const char *alertRingtoneForTone(uint8_t tone, char buffer[231])
+{
+    const char *rtttl = ringtone[tone].rtttl;
+#if defined(USE_I2S_BUZZER)
+    const char *colon = std::strchr(rtttl, ':');
+    if (!colon)
+        return rtttl;
+
+    const int length = std::snprintf(buffer, 231, "%.*s~v=%u%s", static_cast<int>(colon - rtttl), rtttl,
+                                     static_cast<unsigned>(alertVolume), colon);
+    return length >= 0 && length < 231 ? buffer : rtttl;
+#else
+    static_cast<void>(buffer);
+    return rtttl;
+#endif
+}
+
 #if defined(USE_I2S_BUZZER)
 
 static void updateAlertVolumeLabel(lv_obj_t *label, int volume)
@@ -97,20 +127,10 @@ static void updateAlertVolumeLabel(lv_obj_t *label, int volume)
     lv_label_set_text(label, text);
 }
 
-static void sendAlertRingtone(ViewController *controller, uint8_t tone, uint32_t nodeId)
+static bool sendAlertRingtone(ViewController *controller, uint8_t tone, uint32_t nodeId)
 {
-    const char *rtttl = ringtone[tone].rtttl;
-    const char *colon = std::strchr(rtttl, ':');
-    if (!colon) {
-        controller->sendConfig(rtttl, nodeId);
-        return;
-    }
-
     char ringtoneWithVolume[231];
-    const int length = std::snprintf(ringtoneWithVolume, sizeof(ringtoneWithVolume), "%.*s~v=%u%s",
-                                     static_cast<int>(colon - rtttl), rtttl, static_cast<unsigned>(alertVolume), colon);
-    controller->sendConfig(length >= 0 && static_cast<size_t>(length) < sizeof(ringtoneWithVolume) ? ringtoneWithVolume : rtttl,
-                           nodeId);
+    return controller->sendConfig(alertRingtoneForTone(tone, ringtoneWithVolume), nodeId);
 }
 #endif
 
@@ -275,15 +295,36 @@ static lv_obj_tree_walk_res_t pagerCompactSettingsControls(lv_obj_t *obj, void *
         if (lv_obj_check_type(obj, &lv_label_class) && parent && lv_obj_check_type(parent, &lv_button_class))
             lv_obj_align(obj, LV_ALIGN_CENTER, 0, 0);
         if (lv_obj_check_type(obj, &lv_slider_class)) {
-            const lv_style_selector_t focusSelectors[] = {
-                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
-                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
-                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY |
-                    (lv_style_selector_t)LV_STATE_FOCUSED};
-            for (lv_style_selector_t selector : focusSelectors) {
-                lv_obj_set_style_outline_width(obj, 0, selector);
-                lv_obj_set_style_border_width(obj, 2, selector);
-                lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), selector);
+            bool compactSlider = false;
+            for (lv_obj_t *ancestor = lv_obj_get_parent(obj); ancestor; ancestor = lv_obj_get_parent(ancestor)) {
+                if (ancestor == objects.settings_brightness_panel || ancestor == objects.settings_screen_timeout_panel ||
+                    ancestor == objects.settings_alert_buzzer_panel || ancestor == objects.settings_modem_preset_panel) {
+                    compactSlider = true;
+                    break;
+                }
+            }
+            const lv_style_selector_t track = LV_PART_MAIN | LV_STATE_DEFAULT;
+            const lv_style_selector_t indicator = LV_PART_INDICATOR | LV_STATE_DEFAULT;
+            const lv_style_selector_t knob = LV_PART_KNOB | LV_STATE_DEFAULT;
+            if (compactSlider) {
+                constexpr int knobDiameter = 22;
+                constexpr int trackHeight = 10;
+                constexpr int trackInset = (knobDiameter - trackHeight) / 2;
+                // Keep the knob inside the flex row's clipping bounds.
+                lv_obj_set_height(obj, knobDiameter);
+                lv_obj_set_style_transform_height(obj, -trackInset, track);
+                lv_obj_set_style_pad_all(obj, 0, knob);
+                lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, knob);
+            }
+            const lv_color_t focusColor = lv_color_hex(0x00e5ff);
+            for (lv_style_selector_t state : {LV_STATE_FOCUSED, LV_STATE_FOCUS_KEY}) {
+                if (compactSlider)
+                    lv_obj_set_style_border_color(obj, focusColor, indicator | state);
+                lv_obj_set_style_outline_width(obj, 0, track | state);
+                lv_obj_set_style_border_width(obj, 1, track | state);
+                lv_obj_set_style_border_color(obj, focusColor, track | state);
+                lv_obj_set_style_border_width(obj, 2, knob | state);
+                lv_obj_set_style_border_color(obj, focusColor, knob | state);
             }
         }
         lv_obj_add_event_cb(obj, pagerSettingsChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
@@ -482,6 +523,36 @@ constexpr lv_color_t colorLightGray = LV_COLOR_HEX(0xAAFBFF);
 constexpr lv_color_t colorMidGray = LV_COLOR_HEX(0x808080);
 constexpr lv_color_t colorDarkGray = LV_COLOR_HEX(0x303030);
 constexpr lv_color_t colorMesh = LV_COLOR_HEX(0x67ea94);
+
+#if defined(INPUTDRIVER_ROTARY_TYPE) && !defined(T_LORA_PAGER)
+static void setSidebarFocusBorderSide(lv_obj_t *button, lv_border_side_t side)
+{
+    const lv_style_selector_t selectors[] = {(lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+                                             (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+                                             (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED |
+                                                 (lv_style_selector_t)LV_STATE_FOCUS_KEY};
+    for (lv_style_selector_t selector : selectors)
+        lv_obj_set_style_border_side(button, side, selector);
+}
+#endif
+
+#if defined(INPUTDRIVER_ROTARY_TYPE) && defined(T_LORA_PAGER)
+static void setPagerSidebarFocusStyle(lv_obj_t *button, bool active)
+{
+    const lv_style_selector_t selectors[] = {(lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+                                             (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+                                             (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED |
+                                                 (lv_style_selector_t)LV_STATE_FOCUS_KEY};
+    for (lv_style_selector_t selector : selectors) {
+        lv_obj_set_style_border_side(button, active ? LV_BORDER_SIDE_RIGHT : LV_BORDER_SIDE_FULL, selector);
+        lv_obj_set_style_border_width(button, active ? 3 : 2, selector);
+        lv_obj_set_style_border_color(button, active ? colorMesh : lv_color_hex(0xaafbff), selector);
+        lv_obj_set_style_outline_width(button, active ? 2 : 0, selector);
+        lv_obj_set_style_outline_color(button, lv_color_hex(0xaafbff), selector);
+        lv_obj_set_style_outline_pad(button, 0, selector);
+    }
+}
+#endif
 
 #if defined(MESHTASTIC_DEVICE_UI_JAPANESE_IME)
 namespace
@@ -1516,6 +1587,12 @@ bool TFTView_320x240::returnToParentPanel(void)
 void TFTView_320x240::showActivePanel(lv_obj_t *b, lv_obj_t *p, lv_obj_t *tp)
 {
     if (activeButton) {
+#if defined(INPUTDRIVER_ROTARY_TYPE) && defined(T_LORA_PAGER)
+        setPagerSidebarFocusStyle(activeButton, false);
+#endif
+#if defined(INPUTDRIVER_ROTARY_TYPE) && !defined(T_LORA_PAGER)
+        setSidebarFocusBorderSide(activeButton, LV_BORDER_SIDE_NONE);
+#endif
         lv_obj_set_style_border_width(activeButton, 0, LV_PART_MAIN);
         if (Themes::get() == Themes::eDark)
             lv_obj_set_style_bg_image_recolor_opa(activeButton, 0, LV_PART_MAIN);
@@ -1524,6 +1601,12 @@ void TFTView_320x240::showActivePanel(lv_obj_t *b, lv_obj_t *p, lv_obj_t *tp)
     lv_obj_set_style_border_width(b, 3, LV_PART_MAIN);
     lv_obj_set_style_bg_image_recolor(b, colorMesh, LV_PART_MAIN);
     lv_obj_set_style_bg_image_recolor_opa(b, 255, LV_PART_MAIN);
+#if defined(INPUTDRIVER_ROTARY_TYPE) && defined(T_LORA_PAGER)
+    setPagerSidebarFocusStyle(b, true);
+#endif
+#if defined(INPUTDRIVER_ROTARY_TYPE) && !defined(T_LORA_PAGER)
+    setSidebarFocusBorderSide(b, LV_BORDER_SIDE_LEFT);
+#endif
 
     if (activePanel) {
         lv_obj_set_hidden(activePanel, true);
@@ -1995,6 +2078,12 @@ void TFTView_320x240::apply_hotfix(void)
         for (lv_obj_t *icon : compactNavigationIcons)
             lv_obj_set_size(icon, 32, 32);
     }
+    bool compactPagerNavigation = false;
+#if defined(T_LORA_PAGER)
+    compactPagerNavigation = h == 480 && v == 222;
+    if (compactPagerNavigation)
+        lv_obj_set_width(objects.button_panel, (h * 8) / 100);
+#endif
 
     NavigationPanelLayout::configure(objects.button_panel,
                                      {objects.home_button, objects.nodes_button, objects.groups_button, objects.messages_button,
@@ -2003,10 +2092,12 @@ void TFTView_320x240::apply_hotfix(void)
 
     // On wide displays the button bar stops growing at its max width while the generated panels still start at 12%,
     // leaving a black stripe in between. Move every 12%-anchored panel onto the bar and grow it back to its right edge.
-    if (h > 480) {
+    if (h > 480 || compactPagerNavigation) {
         int32_t generatedX = (int32_t)(h * 12) / 100;
         int32_t barWidth = LV_CLAMP(lv_obj_get_style_min_width(objects.button_panel, LV_PART_MAIN), generatedX,
                                     lv_obj_get_style_max_width(objects.button_panel, LV_PART_MAIN));
+        if (compactPagerNavigation)
+            barWidth = (h * 8) / 100;
         uint32_t childCount = lv_obj_get_child_count(objects.main_screen);
         for (uint32_t i = 0; i < childCount; i++) {
             lv_obj_t *panel = lv_obj_get_child(objects.main_screen, i);
@@ -2446,6 +2537,28 @@ void TFTView_320x240::ui_events_init(void)
     // dropdown
     lv_obj_add_event_cb(objects.settings_modem_preset_dropdown, ui_event_modem_preset_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(objects.setup_region_dropdown, ui_event_setup_region_dropdown, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(
+        objects.settings_ringtone_dropdown,
+        [](lv_event_t *event) {
+            if (alertRingtoneDropdownInitializing || THIS->activeSettings != eAlertBuzzer)
+                return;
+
+            const int tone = lv_dropdown_get_selected(lv_event_get_target_obj(event)) + 1;
+            if (tone < 1 || tone >= numRingtones)
+                return;
+#if defined(USE_I2S_BUZZER)
+            if (alertVolumeSlider)
+                alertVolume = static_cast<uint8_t>(lv_slider_get_value(alertVolumeSlider));
+#endif
+            char ringtoneBuffer[231];
+            const char *rtttl = alertRingtoneForTone(static_cast<uint8_t>(tone), ringtoneBuffer);
+            if (THIS->controller->sendConfig(rtttl, THIS->ownNode)) {
+                copyRingtone(configuredRingtone, rtttl);
+                alertRingtonePreviewChanged = true;
+                THIS->controller->playRingtone(THIS->ownNode);
+            }
+        },
+        LV_EVENT_VALUE_CHANGED, nullptr);
 
     // OK / Cancel widget for basic settings dialog
     lv_obj_add_event_cb(objects.obj2__ok_button_w, ui_event_ok, LV_EVENT_CLICKED, 0);
@@ -4725,7 +4838,27 @@ void TFTView_320x240::ui_event_alert_button(lv_event_t *e)
             }
         }
 
+        uint8_t fallbackTone = static_cast<uint8_t>(THIS->db.uiConfig.ring_tone_id);
+        if (fallbackTone >= numRingtones)
+            fallbackTone = 1;
+#if !defined(USE_I2S_BUZZER)
+        const auto &notification = THIS->db.module_config.external_notification;
+        if (!notification.enabled || !notification.alert_message_buzzer)
+            fallbackTone = 0;
+#endif
+        if (configuredRingtone[0]) {
+            copyRingtone(alertRingtoneDialogOriginal, configuredRingtone);
+        } else {
+            char ringtoneBuffer[231];
+            copyRingtone(alertRingtoneDialogOriginal, alertRingtoneForTone(fallbackTone, ringtoneBuffer));
+        }
+        alertRingtonePreviewChanged = false;
+#if defined(USE_I2S_BUZZER)
+        alertRingtoneDialogOriginalVolume = alertVolume;
+#endif
+        alertRingtoneDropdownInitializing = true;
         lv_dropdown_set_selected(objects.settings_ringtone_dropdown, THIS->db.uiConfig.ring_tone_id - 1);
+        alertRingtoneDropdownInitializing = false;
         lv_obj_set_style_pad_top(objects.settings_alert_buzzer_panel, 8, LV_PART_MAIN | LV_STATE_DEFAULT);
         lv_obj_set_style_pad_bottom(objects.settings_alert_buzzer_panel, 6, LV_PART_MAIN | LV_STATE_DEFAULT);
 #if defined(USE_I2S_BUZZER) && defined(HAS_DRV2605)
@@ -7443,12 +7576,20 @@ void TFTView_320x240::ui_event_ok(lv_event_t *e)
                 THIS->db.uiConfig.banner_enabled = lv_obj_has_state(alertBannerSwitch, LV_STATE_CHECKED);
             THIS->db.uiConfig.alert_enabled = alert_message;
             THIS->db.uiConfig.ring_tone_id = tone;
+            char ringtoneBuffer[231];
+            const char *savedRtttl;
 #if defined(USE_I2S_BUZZER)
             alertVolume = static_cast<uint8_t>(lv_slider_get_value(alertVolumeSlider));
-            sendAlertRingtone(THIS->controller, static_cast<uint8_t>(tone), THIS->ownNode);
+            savedRtttl = alertRingtoneForTone(static_cast<uint8_t>(tone), ringtoneBuffer);
+            const bool ringtoneSaved = sendAlertRingtone(THIS->controller, static_cast<uint8_t>(tone), THIS->ownNode);
 #else
-            THIS->controller->sendConfig(ringtone[alert_message ? tone : 0].rtttl, THIS->ownNode);
+            const uint8_t savedTone = static_cast<uint8_t>(alert_message ? tone : 0);
+            savedRtttl = alertRingtoneForTone(savedTone, ringtoneBuffer);
+            const bool ringtoneSaved = THIS->controller->sendConfig(savedRtttl, THIS->ownNode);
 #endif
+            if (ringtoneSaved)
+                copyRingtone(configuredRingtone, savedRtttl);
+            alertRingtonePreviewChanged = false;
             THIS->setBellText(THIS->db.uiConfig.banner_enabled, THIS->db.uiConfig.alert_enabled);
             THIS->controller->storeUIConfig(THIS->db.uiConfig);
 
@@ -7641,6 +7782,12 @@ void TFTView_320x240::ui_event_cancel(lv_event_t *e)
             break;
         }
         case TFTView_320x240::eAlertBuzzer: {
+            if (alertRingtonePreviewChanged && THIS->controller->sendConfig(alertRingtoneDialogOriginal, THIS->ownNode))
+                copyRingtone(configuredRingtone, alertRingtoneDialogOriginal);
+            alertRingtonePreviewChanged = false;
+#if defined(USE_I2S_BUZZER)
+            alertVolume = alertRingtoneDialogOriginalVolume;
+#endif
             lv_obj_set_hidden(objects.settings_alert_buzzer_panel, true);
             lv_group_focus_obj(objects.basic_settings_alert_button);
             break;
@@ -8223,7 +8370,10 @@ void TFTView_320x240::ui_event_chat_history(lv_event_t *event)
             THIS->shiftChat(container, false);
     } else if (code == LV_EVENT_FOCUSED && lv_obj_get_parent(lv_obj_get_parent(target)) == container) {
         const int32_t index = lv_obj_get_index(lv_obj_get_parent(target));
-        if (index == 0 || index == lv_obj_get_child_count(container) - 1) {
+        const int32_t lastIndex = static_cast<int32_t>(lv_obj_get_child_count(container)) - 1;
+        const bool atTop = lv_obj_get_scroll_top(container) <= 0;
+        const bool atBottom = lv_obj_get_scroll_bottom(container) <= 0;
+        if ((index == 0 && atTop) || (index == lastIndex && atBottom)) {
             lv_async_call(
                 [](void *data) {
                     auto *chat = static_cast<lv_obj_t *>(data);
@@ -8235,7 +8385,10 @@ void TFTView_320x240::ui_event_chat_history(lv_event_t *event)
                         return;
                     auto *panel = lv_obj_get_parent(focused);
                     const int32_t focusedIndex = lv_obj_get_index(panel);
-                    if (focusedIndex == 0 || focusedIndex == lv_obj_get_child_count(chat) - 1)
+                    const int32_t lastFocusedIndex = static_cast<int32_t>(lv_obj_get_child_count(chat)) - 1;
+                    const bool chatAtTop = lv_obj_get_scroll_top(chat) <= 0;
+                    const bool chatAtBottom = lv_obj_get_scroll_bottom(chat) <= 0;
+                    if ((focusedIndex == 0 && chatAtTop) || (focusedIndex == lastFocusedIndex && chatAtBottom))
                         THIS->shiftChat(chat, focusedIndex == 0);
                 },
                 container);
@@ -9731,6 +9884,8 @@ void TFTView_320x240::updateExtNotificationModule(const meshtastic_ModuleConfig_
 
 void TFTView_320x240::updateRingtone(const char rtttl[231])
 {
+    if (!alertRingtonePreviewChanged)
+        copyRingtone(configuredRingtone, rtttl);
 #if defined(USE_I2S_BUZZER)
     alertVolume = defaultAlertVolume;
     if (const char *volumeMarker = std::strstr(rtttl, "~v=")) {
@@ -9753,10 +9908,12 @@ void TFTView_320x240::updateRingtone(const char rtttl[231])
             break;
         }
     }
-    if (rtIndex != 0)
-        db.uiConfig.ring_tone_id = rtIndex;
-    if (db.uiConfig.ring_tone_id == 0)
-        db.uiConfig.ring_tone_id = 1;
+    if (activeSettings != eAlertBuzzer) {
+        if (rtIndex != 0)
+            db.uiConfig.ring_tone_id = rtIndex;
+        if (db.uiConfig.ring_tone_id == 0)
+            db.uiConfig.ring_tone_id = 1;
+    }
 
     // update home panel bell text
     setBellText(db.uiConfig.banner_enabled, db.uiConfig.alert_enabled);
