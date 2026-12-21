@@ -165,12 +165,22 @@ static void centerSettingsControlText(lv_obj_t *control)
     }
 }
 
+#if defined(T_LORA_PAGER)
 static void compactSettingsDropdownList(lv_event_t *event)
 {
     lv_obj_t *dropdown = lv_event_get_target_obj(event);
-    if (lv_obj_t *list = lv_dropdown_get_list(dropdown))
-        lv_obj_set_style_text_line_space(list, -2, LV_PART_SELECTED);
+    if (lv_obj_t *list = lv_dropdown_get_list(dropdown)) {
+        lv_obj_set_style_pad_top(list, 1, LV_PART_MAIN);
+        lv_obj_set_style_pad_bottom(list, 1, LV_PART_MAIN);
+        if (const lv_font_t *font = lv_obj_get_style_text_font(list, LV_PART_MAIN)) {
+            const int32_t fontHeight = lv_font_get_line_height(font);
+            const int32_t lineSpace = fontHeight < 22 ? 22 - fontHeight : 0;
+            lv_obj_set_style_text_line_space(list, lineSpace, LV_PART_MAIN);
+            lv_obj_set_style_text_line_space(list, lineSpace, LV_PART_SELECTED);
+        }
+    }
 }
+#endif
 
 static void centerSettingsPanelDescriptions(lv_obj_t *panel)
 {
@@ -1931,9 +1941,13 @@ void TFTView_320x240::apply_hotfix(void)
         lv_obj_set_height(dropdown, 25);
         lv_obj_set_style_pad_top(dropdown, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
         lv_obj_set_style_pad_bottom(dropdown, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
-        lv_obj_set_style_text_line_space(dropdown, -2, LV_PART_MAIN | LV_STATE_DEFAULT);
+#if defined(T_LORA_PAGER)
         lv_obj_add_event_cb(dropdown, compactSettingsDropdownList, LV_EVENT_READY, nullptr);
+#endif
     }
+#if defined(T_LORA_PAGER)
+    lv_obj_add_event_cb(objects.settings_ringtone_dropdown, compactSettingsDropdownList, LV_EVENT_READY, nullptr);
+#endif
     for (lv_obj_t *panel : {objects.settings_username_panel, objects.settings_wifi_panel, objects.settings_modify_channel_panel})
         normalizeSettingsTwoRowForm(panel);
 
