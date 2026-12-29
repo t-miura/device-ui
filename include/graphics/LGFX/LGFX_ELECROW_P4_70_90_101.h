@@ -32,6 +32,7 @@ class LGFX_ELECROW_P4_70_90_101 : public lgfx::LGFX_Device
         return _panel_instance.presentFrameBuffer(frame_buffer, x, y, width, height);
     }
     void waitFrameBuffer(void) { _panel_instance.waitFrameBuffer(); }
+    void setLightSleep(bool sleeping) { _panel_instance.setLightSleep(sleeping); }
 #endif
     bool hasButton(void) { return false; }
 
@@ -120,6 +121,7 @@ class LGFX_ELECROW_P4_70_90_101 : public lgfx::LGFX_Device
             cfg.pin_bl = GPIO_NUM_31;
             cfg.invert = false;
             cfg.freq = 30000;
+            cfg.offset = 15; // keep brightness above 5%
             cfg.pwm_channel = 7;
             _light_instance.config(cfg);
             _panel_instance.setLight(&_light_instance);
