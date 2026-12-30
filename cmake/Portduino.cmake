@@ -14,6 +14,18 @@ target_sources(Portduino PRIVATE
     ${portduino_SOURCE_DIR}/cores/portduino/FS/PortduinoFS.cpp
     ${portduino_SOURCE_DIR}/cores/portduino/FS/vfs_api.cpp
 )
+# framework-portduino lists both SimHardwareI2C.cpp and LinuxHardwareI2C.cpp,
+# which both define arduino::Wire. Keep LinuxHardwareI2C (matching Wire.h) and
+# link libi2c for i2c_smbus_write_quick.
+get_target_property(_portduino_sources Portduino SOURCES)
+if(_portduino_sources)
+    list(FILTER _portduino_sources EXCLUDE REGEX "SimHardwareI2C\\.(cpp|h)$")
+    set_target_properties(Portduino PROPERTIES SOURCES "${_portduino_sources}")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_library(I2C_LIBRARY i2c REQUIRED)
+    target_link_libraries(Portduino PUBLIC ${I2C_LIBRARY})
+endif()
 include_directories(${portduino_SOURCE_DIR}/cores/portduino)
 include_directories(${portduino_SOURCE_DIR}/cores/portduino/FS)
 include_directories(${portduino_SOURCE_DIR}/cores/arduino)
